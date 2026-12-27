@@ -1,28 +1,280 @@
 // Answers the requests ERPNext's own screens make.
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { init } from './db.js';
+import { db, init } from './db.js';
 import { login, loggedIn } from './auth.js';
-import { docinfo, meta, links, known, get, save, remove, list, column, Problem } from './docs.js';
+import {
+  docinfo,
+  meta,
+  links,
+  known,
+  get,
+  getSingleValue,
+  getCompanyNames,
+  getDynamicLinks,
+  getAssetNames,
+  getAssetStats,
+  getAssetsWorkspaceData,
+  getSystemSettings,
+  getHomeWorkspaceData,
+  getUserDoc,
+  updateUserFields,
+  getUserSettings,
+  saveUserSettings,
+  getDashboardSettings,
+  saveChartConfig,
+  accountsDashboard,
+  save,
+  remove,
+  toggleLike,
+  list,
+  column,
+  Problem,
+} from './docs.js';
 
 const page = (f) => readFileSync(new URL(`../fixtures/${f}`, import.meta.url), 'utf8');
 const desk = page('desk.html');
 const loginPage = page('login.html');
-const parse = (v, fallback) => (v === undefined || v === '' ? fallback : JSON.parse(v));
+const parse = (v, fallback) => {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v !== 'string') return v;
+  try { return JSON.parse(v); } catch { return fallback; }
+};
 const users = { Administrator: { name: 'Administrator', fullname: 'Administrator' } };
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function buildTimezones() {
+  try {
+    return Intl.supportedValuesOf('timeZone');
+  } catch {
+    return ['Asia/Kolkata', 'UTC', 'America/New_York', 'Europe/London', 'Asia/Singapore', 'Asia/Dubai'];
+  }
+}
+
+function emptyChartData(chartName) {
+  const ch = accountsDashboard.dashboardCharts[chartName] || {};
+  const label = ch.chart_name || chartName || 'Summary';
+  if (ch.type === 'Donut' || ch.type === 'Pie') {
+    return {
+      labels: ['0-30', '31-60', '61-90', '91-120', '121+'],
+      datasets: [{ name: label, values: [0, 0, 0, 0, 0] }],
+      type: ch.type.toLowerCase(),
+    };
+  }
+  const labels = MONTHS.slice(0, 6);
+  return {
+    labels,
+    datasets: [{ name: label, values: labels.map(() => 0) }],
+    type: (ch.type || 'Bar').toLowerCase(),
+  };
+}
+
+// Inject saved Administrator profile / appearance / desk_settings into frappe.boot on /desk/* loads.
+async function renderDesk() {
+  try {
+    await init();
+    const [u, sys] = await Promise.all([getUserDoc(), getSystemSettings()]);
+    const m = desk.match(/(frappe\.boot\s*=\s*)(\{[\s\S]*?\})(;\s*(?:<\/script>|frappe\.))/);
+    if (!m) return desk;
+    const boot = JSON.parse(m[2]);
+    if (boot.sysdefaults) {
+      for (const k of ['app_name', 'time_format', 'first_day_of_the_week', 'session_expiry', 'date_format', 'number_format', 'disable_document_sharing', 'apply_strict_user_permissions', 'show_external_link_warning', 'enable_telemetry']) {
+        if (sys[k] !== undefined && sys[k] !== null && sys[k] !== '') boot.sysdefaults[k] = sys[k];
+      }
+    }
+    boot.desk_theme = u.desk_theme || boot.desk_theme || 'Light';
+    if (boot.user) {
+      Object.assign(boot.user, {
+        desk_theme: u.desk_theme || 'Light',
+        first_name: u.first_name || 'Administrator',
+        last_name: u.last_name || '',
+        email_signature: u.email_signature || '',
+        language: u.language || 'en',
+        mute_sounds: Number(u.mute_sounds || 0),
+        show_absolute_datetime_in_timeline: Number(u.show_absolute_datetime_in_timeline || 0),
+        send_me_a_copy: Number(u.send_me_a_copy || 0),
+        send_read_receipt: Number(u.send_read_receipt || 0),
+      });
+    }
+    if (boot.user_info?.Administrator) {
+      boot.user_info.Administrator.fullname = u.full_name || 'Administrator';
+      boot.user_info.Administrator.image = u.user_image || null;
+      boot.user_info.Administrator.time_zone = u.time_zone || 'Asia/Kolkata';
+    }
+    if (boot.desk_settings) {
+      for (const k of [
+        'search_bar', 'notifications', 'bulk_actions', 'view_switcher',
+        'form_sidebar', 'form_navigation_buttons', 'timeline', 'dashboard',
+        'report_split_view', 'show_my_space',
+      ]) {
+        if (u[k] !== undefined && u[k] !== null) boot.desk_settings[k] = Number(u[k]);
+      }
+      if (u.dock_mode) boot.desk_settings.dock_mode = u.dock_mode;
+    }
+    if (boot.time_zone) boot.time_zone.user = u.time_zone || 'Asia/Kolkata';
+    if (u.language) boot.lang = u.language;
+
+    // Align Home & Assets workspace EditorJS content blocks with our Node backend items
+    if (Array.isArray(boot.workspaces?.pages)) {
+      const homeWs = boot.workspaces.pages.find((p) => p.name === 'Home');
+      if (homeWs) {
+        homeWs.content = JSON.stringify([
+          { id: 'h_hdr1', type: 'header', data: { text: '<span class="h4"><b>Transport Operations</b></span>', col: 12 } },
+          { id: 'h_sc1', type: 'shortcut', data: { shortcut_name: 'Vehicle', col: 3 } },
+          { id: 'h_sc2', type: 'shortcut', data: { shortcut_name: 'Driver', col: 3 } },
+          { id: 'h_sc3', type: 'shortcut', data: { shortcut_name: 'Delivery Trip', col: 3 } },
+          { id: 'h_sc4', type: 'shortcut', data: { shortcut_name: 'Shipment', col: 3 } },
+          { id: 'h_sc5', type: 'shortcut', data: { shortcut_name: 'Delivery Note', col: 3 } },
+          { id: 'h_sc6', type: 'shortcut', data: { shortcut_name: 'Customer', col: 3 } },
+          { id: 'h_sc7', type: 'shortcut', data: { shortcut_name: 'Supplier', col: 3 } },
+          { id: 'h_sc8', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
+          { id: 'h_hdr2', type: 'header', data: { text: '<span class="h4"><b>Masters &amp; Settings</b></span>', col: 12 } },
+          { id: 'h_cd1', type: 'card', data: { card_name: 'Fleet & Dispatch', col: 4 } },
+          { id: 'h_cd2', type: 'card', data: { card_name: 'Parties & Assets', col: 4 } },
+          { id: 'h_cd3', type: 'card', data: { card_name: 'Setup & Settings', col: 4 } },
+        ]);
+      }
+      const assetsWs = boot.workspaces.pages.find((p) => p.name === 'Assets');
+      if (assetsWs) {
+        assetsWs.content = JSON.stringify([
+          { id: 'a_hdr1', type: 'header', data: { text: '<span class="h4"><b>Assets</b></span>', col: 12 } },
+          { id: 'a_sc1', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
+          { id: 'a_sc2', type: 'shortcut', data: { shortcut_name: 'Asset Movement', col: 3 } },
+          { id: 'a_sc3', type: 'shortcut', data: { shortcut_name: 'Asset Depreciation Schedule', col: 3 } },
+          { id: 'a_sc4', type: 'shortcut', data: { shortcut_name: 'Asset Dashboard', col: 3 } },
+          { id: 'a_cd1', type: 'card', data: { card_name: 'Assets', col: 6 } },
+          { id: 'a_cd2', type: 'card', data: { card_name: 'Reports', col: 6 } },
+        ]);
+      }
+    }
+
+    // Align Home & Assets workspace EditorJS content blocks with our Node backend items
+    if (Array.isArray(boot.workspaces?.pages)) {
+      const homeWs = boot.workspaces.pages.find((p) => p.name === 'Home');
+      if (homeWs) {
+        homeWs.content = JSON.stringify([
+          { id: 'h_hdr1', type: 'header', data: { text: '<span class="h4"><b>Transport Operations</b></span>', col: 12 } },
+          { id: 'h_sc1', type: 'shortcut', data: { shortcut_name: 'Vehicle', col: 3 } },
+          { id: 'h_sc2', type: 'shortcut', data: { shortcut_name: 'Driver', col: 3 } },
+          { id: 'h_sc3', type: 'shortcut', data: { shortcut_name: 'Delivery Trip', col: 3 } },
+          { id: 'h_sc4', type: 'shortcut', data: { shortcut_name: 'Shipment', col: 3 } },
+          { id: 'h_sc5', type: 'shortcut', data: { shortcut_name: 'Delivery Note', col: 3 } },
+          { id: 'h_sc6', type: 'shortcut', data: { shortcut_name: 'Customer', col: 3 } },
+          { id: 'h_sc7', type: 'shortcut', data: { shortcut_name: 'Supplier', col: 3 } },
+          { id: 'h_sc8', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
+          { id: 'h_hdr2', type: 'header', data: { text: '<span class="h4"><b>Masters &amp; Settings</b></span>', col: 12 } },
+          { id: 'h_cd1', type: 'card', data: { card_name: 'Fleet & Dispatch', col: 4 } },
+          { id: 'h_cd2', type: 'card', data: { card_name: 'Parties & Assets', col: 4 } },
+          { id: 'h_cd3', type: 'card', data: { card_name: 'Setup & Settings', col: 4 } },
+        ]);
+      }
+      const assetsWs = boot.workspaces.pages.find((p) => p.name === 'Assets');
+      if (assetsWs) {
+        assetsWs.content = JSON.stringify([
+          { id: 'a_hdr1', type: 'header', data: { text: '<span class="h4"><b>Assets</b></span>', col: 12 } },
+          { id: 'a_sc1', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
+          { id: 'a_sc2', type: 'shortcut', data: { shortcut_name: 'Asset Movement', col: 3 } },
+          { id: 'a_sc3', type: 'shortcut', data: { shortcut_name: 'Asset Depreciation Schedule', col: 3 } },
+          { id: 'a_sc4', type: 'shortcut', data: { shortcut_name: 'Asset Dashboard', col: 3 } },
+          { id: 'a_cd1', type: 'card', data: { card_name: 'Assets', col: 6 } },
+          { id: 'a_cd2', type: 'card', data: { card_name: 'Reports', col: 6 } },
+        ]);
+      }
+    }
+
+    return desk.replace(m[0], () => `${m[1]}${JSON.stringify(boot)}${m[3]}`);
+  } catch (err) {
+    console.error('renderDesk boot patch error:', err.message);
+    return desk;
+  }
+}
+
 const methods = {
+  // DocType meta & CRUD
   'frappe.desk.form.load.getdoctype': (a) => (known(a.doctype), meta[a.doctype]),
   'frappe.desk.form.load.getdoc': async (a) =>
-    a.name === 'new' ? { message: [] } : { docs: [await get(a.doctype, a.name)], docinfo },
+    a.name === 'new'
+      ? { message: [] }
+      : { docs: [await get(a.doctype, a.name)], docinfo: { ...docinfo, doctype: a.doctype, name: a.name } },
   'frappe.desk.form.save.savedocs': async (a) => {
     const input = parse(a.doc);
     const doc = await save(input);
-    return { docs: [{ ...doc, localname: input.name }], docinfo };
+    return { docs: [{ ...doc, localname: input.name }], docinfo: { ...docinfo, doctype: doc.doctype, name: doc.name } };
   },
   'frappe.client.delete': async (a) => (await remove(a.doctype, [a.name]), {}),
   'frappe.desk.reportview.delete_items': async (a) => (await remove(a.doctype, parse(a.items, [])), { message: [] }),
+  'frappe.client.get_single_value': async (a) =>
+    ({ message: await getSingleValue(a.doctype, a.field) }),
+
+  // Generic get_value / set_value (used heavily by Sidebar Settings: Profile, Appearance, Preferences)
+  'frappe.client.get_value': async (a) => {
+    const parsedFilter = parse(a.filters, a.filters);
+    const name = typeof parsedFilter === 'object' && parsedFilter !== null
+      ? (parsedFilter.name || parsedFilter[1] || a.doctype)
+      : (parsedFilter || a.doctype);
+    const doc = await get(a.doctype, name);
+    const fields = parse(a.fieldname, null);
+    if (Array.isArray(fields)) {
+      return { message: Object.fromEntries(fields.map((f) => [f, doc[f] ?? null])) };
+    }
+    const field = a.fieldname;
+    return { message: { [field]: doc[field] ?? null } };
+  },
+  'frappe.client.set_value': async (a) => {
+    let patch = {};
+    const parsedField = parse(a.fieldname, null);
+    if (parsedField && typeof parsedField === 'object' && !Array.isArray(parsedField)) {
+      patch = parsedField;
+    } else if (typeof a.fieldname === 'string') {
+      patch = { [a.fieldname]: a.value };
+    }
+    if (a.doctype === 'User') {
+      const updated = await updateUserFields(patch);
+      return { message: updated };
+    }
+    const existing = await get(a.doctype, a.name || a.doctype);
+    const updated = await save({ ...existing, ...patch, doctype: a.doctype, name: a.name || a.doctype });
+    return { message: updated };
+  },
+
+  // Sidebar Settings endpoints (Profile, Appearance/Theme, Timezones, Session Defaults)
+  'frappe.core.doctype.user.user.get_timezones': () => ({ message: { timezones: buildTimezones() } }),
+  'frappe.core.doctype.user.user.switch_theme': async (a) => {
+    const allowed = ['Light', 'Dark', 'Automatic'];
+    const theme = allowed.includes(a.theme) ? a.theme : 'Light';
+    await updateUserFields({ desk_theme: theme });
+    return { message: theme };
+  },
+  'frappe.core.doctype.session_default_settings.session_default_settings.get_session_default_values': async () => {
+    const u = await getUserDoc();
+    return {
+      message: JSON.stringify([
+        {
+          fieldname: 'company',
+          fieldtype: 'Link',
+          options: 'Company',
+          label: 'Company',
+          default: u.default_company || links.Company[0],
+        },
+      ]),
+    };
+  },
+  'frappe.core.doctype.session_default_settings.session_default_settings.set_session_default_values': async (a) => {
+    const defaults = parse(a.default_values, {});
+    if (defaults.company) await updateUserFields({ default_company: defaults.company });
+    return { message: 'success' };
+  },
+
+  // Per-DocType UI user settings
+  'frappe.model.utils.user_settings.get': async (a) =>
+    ({ message: JSON.stringify(await getUserSettings(a.doctype)) }),
+  'frappe.model.utils.user_settings.save': async (a) =>
+    ({ message: await saveUserSettings(a.doctype, parse(a.user_settings, {})) }),
+
+  // Reportview & List endpoints
   'frappe.desk.reportview.get': async (a) => {
     const keys = [...parse(a.fields, []).map(column), '_comment_count'];
     const start = Number(a.start || 0);
@@ -32,22 +284,326 @@ const methods = {
   },
   'frappe.desk.reportview.get_count': async (a) =>
     ({ message: (await list(a.doctype, { filters: parse(a.filters, []) })).length }),
-  'frappe.desk.reportview.get_list': () => ({ message: [] }),
+  'frappe.desk.reportview.get_list': async (a) => {
+    if (a.doctype === 'Dashboard Settings') {
+      return { message: [await getDashboardSettings('Administrator')] };
+    }
+    if (a.doctype === 'Dashboard') {
+      return { message: Object.values(accountsDashboard.dashboards) };
+    }
+    if (a.doctype === 'Number Card') {
+      return { message: Object.values(accountsDashboard.numberCards) };
+    }
+    if (a.doctype === 'Dashboard Chart') {
+      return { message: Object.values(accountsDashboard.dashboardCharts) };
+    }
+    return { message: [] };
+  },
   'frappe.desk.listview.get_list_settings': () => ({}),
-  'frappe.model.utils.user_settings.save': (a) => ({ message: parse(a.user_settings, {}) }),
-  'frappe.desk.search.search_link': (a) => ({
-    message: (Object.hasOwn(links, a.doctype) ? links[a.doctype] : [])
-      .filter((v) => v.toLowerCase().includes(String(a.txt ?? '').toLowerCase()))
-      .map((value) => ({ value, description: '' })),
+
+  // Dashboard View APIs (/desk/accounts/dashboard-view/Accounts & /desk/assets/dashboard-view/Asset)
+  'frappe.desk.doctype.dashboard_settings.dashboard_settings.create_dashboard_settings': async (a) =>
+    ({ message: await getDashboardSettings(a.user || 'Administrator') }),
+  'frappe.desk.doctype.dashboard_settings.dashboard_settings.save_chart_config': async (a) =>
+    ({ message: await saveChartConfig('Administrator', a.chart_name, parse(a.config, {}), a.reset) }),
+  'frappe.desk.doctype.number_card.number_card.get_result': async (a) => {
+    const doc = parse(a.doc, {});
+    if (doc?.document_type === 'Asset') {
+      const stats = await getAssetStats();
+      if (doc.name === 'Total Assets') return { message: stats.totalAssets };
+      if (doc.name === 'New Assets (This Year)') return { message: stats.newThisYear };
+      if (doc.name === 'Asset Value' || doc.function === 'Sum') return { message: stats.totalValue };
+      return { message: stats.totalAssets };
+    }
+    return { message: 0 };
+  },
+  'frappe.desk.doctype.number_card.number_card.get_percentage_difference': () => ({ message: 0 }),
+  'frappe.desk.doctype.number_card.number_card.get_cards_for_user': () =>
+    ({ message: Object.keys(accountsDashboard.numberCards).map((k) => [k]) }),
+  'frappe.desk.doctype.dashboard_chart.dashboard_chart.get': (a) =>
+    ({ message: emptyChartData(a.chart_name) }),
+  'frappe.desk.doctype.dashboard_chart_source.dashboard_chart_source.get_config': (a) => ({
+    message: `frappe.provide("frappe.dashboards.chart_sources"); frappe.dashboards.chart_sources[${JSON.stringify(a.name || '')}] = { method: "frappe.desk.doctype.dashboard_chart.dashboard_chart.get", filters: [] };`,
   }),
-  'frappe.client.validate_link_and_fetch': (a) =>
-    ({ message: links[a.doctype]?.includes(a.docname) ? { name: a.docname } : {} }),
+  'frappe.desk.query_report.run': async (a) => {
+    const reportName = String(a.report_name || '');
+    if (reportName === 'Fixed Asset Register') {
+      const stats = await getAssetStats();
+      const filters = parse(a.filters, {});
+      const isCategory = /category/i.test(String(filters.group_by || ''));
+      const isLocation = /location/i.test(String(filters.group_by || ''));
+      const map = isCategory ? stats.byCategory : isLocation ? stats.byLocation : stats.byCategory;
+      const labels = Object.keys(map).length ? Object.keys(map) : ['No Assets Yet'];
+      const values = Object.keys(map).length ? Object.values(map) : [0];
+      const result = stats.assets.map((asset) => ({
+        asset_id: asset.name,
+        asset_name: asset.asset_name,
+        asset_category: asset.asset_category,
+        location: asset.location,
+        status: asset.status,
+        gross_purchase_amount: Number(asset.gross_purchase_amount || 0),
+        value_after_depreciation: Number(asset.value_after_depreciation || 0),
+      }));
+      return {
+        message: {
+          result,
+          columns: [
+            { fieldname: 'asset_id', label: 'Asset ID', fieldtype: 'Link', options: 'Asset', width: 150 },
+            { fieldname: 'asset_name', label: 'Asset Name', fieldtype: 'Data', width: 180 },
+            { fieldname: 'asset_category', label: 'Category', fieldtype: 'Data', width: 150 },
+            { fieldname: 'location', label: 'Location', fieldtype: 'Data', width: 130 },
+            { fieldname: 'status', label: 'Status', fieldtype: 'Data', width: 120 },
+            { fieldname: 'gross_purchase_amount', label: 'Gross Purchase', fieldtype: 'Currency', width: 130 },
+            { fieldname: 'value_after_depreciation', label: 'Current Value', fieldtype: 'Currency', width: 130 },
+          ],
+          chart: {
+            type: isCategory || isLocation ? 'donut' : 'bar',
+            data: { labels, datasets: [{ name: 'Asset Value', values }] },
+          },
+          report_summary: [
+            { label: 'Total Assets', value: stats.totalAssets, datatype: 'Int' },
+            { label: 'Total Value', value: stats.totalValue, datatype: 'Currency' },
+          ],
+        },
+      };
+    }
+    const isAgeing = /receivable|payable/i.test(reportName);
+    const chartData = isAgeing
+      ? {
+          labels: ['0-30 Days', '31-60 Days', '61-90 Days', '91-120 Days', '121+ Days'],
+          datasets: [{ name: reportName, values: [0, 0, 0, 0, 0] }],
+          type: 'donut',
+        }
+      : {
+          labels: MONTHS.slice(0, 6),
+          datasets: [
+            { name: 'Income', values: [0, 0, 0, 0, 0, 0] },
+            { name: 'Expense', values: [0, 0, 0, 0, 0, 0] },
+          ],
+          type: 'bar',
+        };
+    return {
+      message: {
+        result: [],
+        columns: [],
+        chart: { type: chartData.type, data: chartData },
+        report_summary: [],
+      },
+    };
+  },
+
+  // Desk pages & Workspaces (/desk/setup/home, /desk/assets, etc.)
+  'frappe.desk.desk_page.getpage': async (a) => {
+    const name = a.name || 'Home';
+    const isHome = /^home$/i.test(name);
+    const isAssets = /^assets$/i.test(name);
+    const script = isHome || isAssets
+      ? `
+frappe.pages[${JSON.stringify(name)}].on_page_load = function(wrapper) {
+  var page = frappe.ui.make_app_page({ parent: wrapper, title: ${JSON.stringify(isAssets ? 'Assets' : 'Home')}, single_column: true });
+  var $main = $(page.main);
+  var render = function() {
+    frappe.call({
+      method: "frappe.desk.desktop.get_desktop_page",
+      args: { page: { name: ${JSON.stringify(isAssets ? 'Assets' : 'Home')}, title: ${JSON.stringify(isAssets ? 'Assets' : 'Home')}, public: 1 } },
+      type: "GET",
+      callback: function(r) {
+        var d = r.message || {};
+        var shortcuts = (d.shortcuts && d.shortcuts.items) || [];
+        var cards = (d.cards && d.cards.items) || [];
+        var routeFor = function(it) {
+          if (it.type === "Dashboard" || it.link_type === "Dashboard") return "/desk/" + (it.link_to === "Asset" ? "assets" : it.link_to.toLowerCase()) + "/dashboard-view/" + encodeURIComponent(it.link_to);
+          return "/desk/" + frappe.router.slug(it.link_to);
+        };
+        var scHtml = shortcuts.map(function(s) {
+          var badge = typeof s.count === "number" ? '<span class="indicator-pill no-indicator-dot whitespace-nowrap gray">' + s.count + '</span>' : '';
+          return '<a href="' + routeFor(s) + '" class="widget shortcut-widget-box" style="text-decoration:none;color:inherit;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid var(--border-color);border-radius:8px;background:var(--card-bg);">'
+            + '<span class="ellipsis" style="font-weight:500;font-size:13px;">' + frappe.utils.escape_html(s.label) + '</span>'
+            + badge + '</a>';
+        }).join('');
+        var cardHtml = cards.map(function(c) {
+          var links = (c.links || []).map(function(l) {
+            return '<a href="' + routeFor(l) + '" class="link-item ellipsis" style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;color:var(--text-color);text-decoration:none;font-size:13px;">'
+              + '<span>' + frappe.utils.escape_html(l.label) + '</span>'
+              + '<span style="color:var(--text-muted);font-size:12px;">&#8599;</span></a>';
+          }).join('');
+          return '<div class="widget links-widget-box" style="border:1px solid var(--border-color);border-radius:8px;background:var(--card-bg);padding:14px 16px;">'
+            + '<div style="font-weight:600;font-size:14px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border-color);">' + frappe.utils.escape_html(c.label) + '</div>'
+            + links + '</div>';
+        }).join('');
+        $main.html(
+          '<div style="padding:16px 20px;max-width:1200px;">'
+          + '<div style="font-size:13px;font-weight:600;color:var(--text-muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.03em;">Your Shortcuts</div>'
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-bottom:24px;">' + scHtml + '</div>'
+          + '<div style="font-size:13px;font-weight:600;color:var(--text-muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.03em;">Modules &amp; Masters</div>'
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;">' + cardHtml + '</div>'
+          + '</div>'
+        );
+      }
+    });
+  };
+  $(wrapper).on("show", render);
+  render();
+};
+`
+      : '';
+    return {
+      docs: [{
+        doctype: 'Page',
+        name,
+        page_name: name,
+        title: name,
+        module: isAssets ? 'Assets' : 'Setup',
+        standard: 'Yes',
+        script,
+        style: '',
+        content: '',
+        _dynamic_page: 1,
+      }],
+      _dynamic_page: 1,
+    };
+  },
+  'frappe.desk.desktop.get_desktop_page': async (a) => {
+    const pageObj = parse(a.page, { name: 'Home' });
+    const name = pageObj?.name || 'Home';
+    if (name === 'Assets') return { message: await getAssetsWorkspaceData() };
+    return { message: await getHomeWorkspaceData() };
+  },
+  'frappe.desk.desktop.update_onboarding_step': () => ({ message: 'ok' }),
+
+  // Desk runtime utilities (route history, likes, cache clear, max file size, google picker, dock layers)
+  'frappe.desk.doctype.route_history.route_history.deferred_insert': () => ({ message: 'ok' }),
+  'frappe.desk.like.toggle_like': async (a) =>
+    ({ message: await toggleLike(a.doctype, a.name, a.add, 'Administrator') }),
+  'frappe.core.api.file.get_max_file_size': () => ({ message: 26214400 }),
+  'frappe.integrations.doctype.google_settings.google_settings.get_file_picker_settings': () => ({ message: {} }),
+  'frappe.sessions.clear': () => ({ message: 'Cache cleared' }),
+  'frappe.desk.doctype.dock.dock.get_app_dock_layer': async (a) => {
+    const appName = a.app || 'erpnext';
+    const m = desk.match(/(frappe\.boot\s*=\s*)(\{[\s\S]*?\})(;\s*(?:<\/script>|frappe\.))/);
+    const boot = m ? JSON.parse(m[2]) : {};
+    const saved = await getUserSettings(`Dock:app:${appName}`);
+    const items = Array.isArray(saved.items) ? saved.items : (boot.dock?.[appName] || []);
+    return { message: { items, is_custom: Boolean(saved.items) } };
+  },
+  'frappe.desk.doctype.dock.dock.save_app_dock': async (a) => {
+    const appName = a.app || 'erpnext';
+    const items = parse(a.items, []);
+    await saveUserSettings(`Dock:app:${appName}`, { items });
+    return { message: items };
+  },
+  'frappe.desk.doctype.dock.dock.get_user_dock_layer': async (a) => {
+    const appName = a.app || 'erpnext';
+    const m = desk.match(/(frappe\.boot\s*=\s*)(\{[\s\S]*?\})(;\s*(?:<\/script>|frappe\.))/);
+    const boot = m ? JSON.parse(m[2]) : {};
+    const saved = await getUserSettings(`Dock:user:${appName}`);
+    const items = Array.isArray(saved.items) ? saved.items : (boot.dock?.[appName] || []);
+    return { message: { items, is_custom: Boolean(saved.items) } };
+  },
+  'frappe.desk.doctype.dock.dock.save_user_dock': async (a) => {
+    const appName = a.app || 'erpnext';
+    const items = parse(a.items, []);
+    await saveUserSettings(`Dock:user:${appName}`, { items });
+    return { message: items };
+  },
+  'frappe.desk.doctype.dock.dock.get_site_dock_layer': async (a) => {
+    const appName = a.app || 'erpnext';
+    const m = desk.match(/(frappe\.boot\s*=\s*)(\{[\s\S]*?\})(;\s*(?:<\/script>|frappe\.))/);
+    const boot = m ? JSON.parse(m[2]) : {};
+    const saved = await getUserSettings(`Dock:site:${appName}`);
+    const items = Array.isArray(saved.items) ? saved.items : (boot.dock?.[appName] || []);
+    return { message: { items, is_custom: Boolean(saved.items) } };
+  },
+  'frappe.desk.doctype.dock.dock.save_site_dock': async (a) => {
+    const appName = a.app || 'erpnext';
+    const items = parse(a.items, []);
+    await saveUserSettings(`Dock:site:${appName}`, { items });
+    return { message: items };
+  },
+  'frappe.desk.doctype.dock.dock.reset_dock_for_everyone': async (a) => {
+    const appName = a.app || 'erpnext';
+    await saveUserSettings(`Dock:site:${appName}`, {});
+    return { message: 'ok' };
+  },
+  // Custom sidebar & desktop layout endpoints (/desk & sidebar manager)
+  'frappe.desk.doctype.custom_sidebar.custom_sidebar.get_sidebar_layer': async (a) => {
+    const layer = a.layer || 'user';
+    const module = a.module || a.sidebar || 'Setup';
+    const m = desk.match(/(frappe\.boot\s*=\s*)(\{[\s\S]*?\})(;\s*(?:<\/script>|frappe\.))/);
+    const boot = m ? JSON.parse(m[2]) : {};
+    const saved = await getUserSettings(`Sidebar:${layer}:${module}`);
+    const base = boot.module_sidebars?.[module];
+    const items = Array.isArray(saved.items)
+      ? saved.items
+      : (Array.isArray(base) ? base : (base?.items || []));
+    return { message: { items, is_custom: Boolean(saved.items) } };
+  },
+  'frappe.desk.doctype.custom_sidebar.custom_sidebar.save_sidebar_customization': async (a) => {
+    const module = a.module || a.sidebar || 'Setup';
+    const items = parse(a.items, []);
+    await saveUserSettings(`Sidebar:user:${module}`, { items });
+    return { message: items };
+  },
+  'frappe.desk.doctype.custom_sidebar.custom_sidebar.reset_user_sidebar': async (a) => {
+    const module = a.module || a.sidebar || 'Setup';
+    await saveUserSettings(`Sidebar:user:${module}`, {});
+    return { message: 'ok' };
+  },
+  'frappe.desk.doctype.custom_sidebar.custom_sidebar.save_site_sidebar': async (a) => {
+    const module = a.module || a.sidebar || 'Setup';
+    const items = parse(a.items, []);
+    await saveUserSettings(`Sidebar:site:${module}`, { items });
+    return { message: items };
+  },
+  'frappe.desk.doctype.custom_sidebar.custom_sidebar.reset_site_sidebar': async (a) => {
+    const module = a.module || a.sidebar || 'Setup';
+    await saveUserSettings(`Sidebar:site:${module}`, {});
+    return { message: 'ok' };
+  },
+  'frappe.desk.doctype.custom_sidebar.custom_sidebar.reset_to_standard': async (a) => {
+    const module = a.module || a.sidebar || 'Setup';
+    await saveUserSettings(`Sidebar:user:${module}`, {});
+    await saveUserSettings(`Sidebar:site:${module}`, {});
+    return { message: 'ok' };
+  },
+  'frappe.desk.doctype.desktop_layout.desktop_layout.save_layout': async (a) => {
+    await saveUserSettings('DesktopLayout', parse(a.layout, {}));
+    return { message: 'ok' };
+  },
+  'frappe.desk.doctype.desktop_layout.desktop_layout.delete_layout': async () => {
+    await saveUserSettings('DesktopLayout', {});
+    return { message: 'ok' };
+  },
+
+  // Link search & misc Desk endpoints
+  'frappe.desk.search.search_link': async (a) => {
+    if (a.doctype === 'Asset') {
+      const assets = await getAssetNames();
+      const q = String(a.txt ?? '').toLowerCase();
+      return {
+        message: assets.filter((x) => x.value.toLowerCase().includes(q) || x.description.toLowerCase().includes(q)),
+      };
+    }
+    const pool = await getDynamicLinks(a.doctype);
+    return {
+      message: pool
+        .filter((v) => v.toLowerCase().includes(String(a.txt ?? '').toLowerCase()))
+        .map((value) => ({ value, description: '' })),
+    };
+  },
+  'frappe.client.validate_link_and_fetch': async (a) => {
+    if (a.doctype === 'Asset') {
+      const assets = await getAssetNames();
+      const hit = assets.find((x) => x.value === a.docname);
+      return { message: hit ? { name: hit.value, asset_name: hit.description } : {} };
+    }
+    const pool = await getDynamicLinks(a.doctype);
+    return { message: pool.includes(a.docname) ? { name: a.docname } : {} };
+  },
   'frappe.desk.notifications.get_open_count': () =>
     ({ message: { count: { external_links_found: [], internal_links_found: [] } } }),
   'frappe.desk.doctype.notification_log.notification_log.get_notification_logs': () =>
     ({ message: { notification_logs: [], user_info: {} } }),
-  'frappe.core.doctype.session_default_settings.session_default_settings.get_session_default_values': () =>
-    ({ message: '[]' }),
 };
 
 export const app = express();
@@ -57,9 +613,106 @@ app.use('/assets', express.static(fileURLToPath(new URL('../public/assets', impo
 
 app.get('/login', (req, res) => res.type('html').send(loginPage));
 app.post(['/login', '/api/method/login'], login);
-app.get(['/', '/desk{/*path}'], (req, res) => {
+app.get(['/', '/desk{/*path}'], async (req, res) => {
   if (!loggedIn(req)) return res.redirect('/login');
-  res.type('html').send(desk);
+  res.type('html').send(await renderDesk());
+});
+
+// Zero-dependency multipart/form-data parser for Frappe's upload_file endpoint.
+function parseMultipart(buffer, contentType) {
+  const m = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType || '');
+  if (!m) return { fields: {}, file: null };
+  const boundary = Buffer.from(`--${m[1] || m[2]}`);
+  const fields = {};
+  let file = null;
+  let start = buffer.indexOf(boundary);
+  while (start !== -1) {
+    start += boundary.length;
+    if (buffer.subarray(start, start + 2).toString() === '--') break;
+    if (buffer.subarray(start, start + 2).toString() === '\r\n') start += 2;
+    const next = buffer.indexOf(boundary, start);
+    if (next === -1) break;
+    let part = buffer.subarray(start, next);
+    if (part.subarray(part.length - 2).toString() === '\r\n') part = part.subarray(0, part.length - 2);
+    const headerEnd = part.indexOf(Buffer.from('\r\n\r\n'));
+    if (headerEnd === -1) { start = next; continue; }
+    const headerStr = part.subarray(0, headerEnd).toString('utf8');
+    const body = part.subarray(headerEnd + 4);
+    const nameMatch = /name="([^"]+)"/i.exec(headerStr);
+    const fileMatch = /filename="([^"]*)"/i.exec(headerStr);
+    const typeMatch = /Content-Type:\s*([^\r\n;]+)/i.exec(headerStr);
+    if (nameMatch) {
+      if (fileMatch && fileMatch[1]) {
+        file = {
+          filename: fileMatch[1],
+          contentType: typeMatch?.[1]?.trim() || 'application/octet-stream',
+          data: body,
+        };
+      } else {
+        fields[nameMatch[1]] = body.toString('utf8');
+      }
+    }
+    start = next;
+  }
+  return { fields, file };
+}
+
+app.post('/api/method/upload_file', express.raw({ type: 'multipart/form-data', limit: '10mb' }), async (req, res) => {
+  if (!loggedIn(req)) return res.status(403).json({ exc_type: 'PermissionError', session_expired: 1 });
+  await init();
+  const isMultipart = String(req.headers['content-type'] || '').toLowerCase().includes('multipart/form-data');
+  const { fields, file } = isMultipart
+    ? parseMultipart(Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0), req.headers['content-type'])
+    : { fields: req.body || {}, file: null };
+
+  const id = randomUUID().slice(0, 10);
+  if (file) {
+    const safeName = file.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const fileUrl = `/files/${id}-${safeName}`;
+    const doc = {
+      doctype: 'File',
+      name: id,
+      file_name: file.filename,
+      file_url: fileUrl,
+      file_size: file.data.length,
+      content_type: file.contentType,
+      is_private: Number(fields.is_private || 0),
+      folder: fields.folder || 'Home',
+      attached_to_doctype: fields.doctype || null,
+      attached_to_name: fields.docname || null,
+      attached_to_field: fields.fieldname || null,
+      content_base64: file.data.toString('base64'),
+    };
+    await db.query(
+      'INSERT INTO docs (doctype,name,data) VALUES ($1,$2,$3)',
+      ['File', `${id}-${safeName}`, doc],
+    );
+    const { content_base64: _omit, ...publicDoc } = doc;
+    return res.json({ message: publicDoc });
+  }
+  if (fields.file_url) {
+    return res.json({
+      message: {
+        doctype: 'File',
+        name: id,
+        file_name: fields.file_name || fields.file_url.split('/').pop() || 'file',
+        file_url: fields.file_url,
+        is_private: Number(fields.is_private || 0),
+        folder: fields.folder || 'Home',
+      },
+    });
+  }
+  return res.status(400).json({ exc_type: 'ValidationError', _server_messages: JSON.stringify([JSON.stringify({ message: 'No file received' })]) });
+});
+
+app.get('/files/:fileKey', async (req, res) => {
+  if (!loggedIn(req)) return res.status(403).send('Forbidden');
+  await init();
+  const { rows } = await db.query("SELECT data FROM docs WHERE doctype='File' AND name=$1", [req.params.fileKey]);
+  if (!rows.length) return res.status(404).send('File not found');
+  const f = rows[0].data;
+  res.setHeader('Content-Type', f.content_type || 'application/octet-stream');
+  res.send(Buffer.from(f.content_base64 || '', 'base64'));
 });
 
 // app.all, because the list screen uses the HTTP QUERY method.
