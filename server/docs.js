@@ -7,6 +7,7 @@ export const docinfo = read('docinfo.json');
 const dashboardBundle = read('accounts_dashboard.json');
 const assetsDashboardBundle = read('assets_dashboard.json');
 const dashboardMetas = read('dashboard_metas.json');
+const setupPack = read('setup_pack.json');
 
 export const meta = {
   Vehicle: read('Vehicle.json'),
@@ -31,8 +32,38 @@ export const meta = {
   'Print Settings': read('Print Settings.json'),
   'System Settings': read('System Settings.json'),
   User: read('User.json'),
+  ...setupPack,
   ...dashboardMetas,
 };
+
+const SEED_BRANCHES = [
+  { branch: 'Chennai Depot' },
+  { branch: 'Bengaluru Hub' },
+  { branch: 'Pune Hub' },
+  { branch: 'Hyderabad Hub' },
+];
+const SEED_DEPARTMENTS = [
+  { department_name: 'Fleet Operations', company: 'Demo Transport', disabled: 0 },
+  { department_name: 'Dispatch', company: 'Demo Transport', disabled: 0 },
+  { department_name: 'Maintenance', company: 'Demo Transport', disabled: 0 },
+  { department_name: 'Accounts', company: 'Demo Transport', disabled: 0 },
+  { department_name: 'Administration', company: 'Demo Transport', disabled: 0 },
+];
+const SEED_DESIGNATIONS = [
+  { designation_name: 'Fleet Manager', description: 'Oversees vehicles, maintenance & compliance' },
+  { designation_name: 'Dispatcher', description: 'Plans delivery trips and assigns drivers' },
+  { designation_name: 'Senior Driver', description: 'Interstate heavy commercial driver' },
+  { designation_name: 'Accountant', description: 'Handles freight billing & expenses' },
+  { designation_name: 'Mechanic', description: 'Depot workshop technician' },
+];
+const SEED_LETTER_HEADS = [
+  { letter_head_name: 'Demo Transport Standard', is_default: 1, disabled: 0, source: 'HTML', content: '<h3>Demo Transport</h3><p>Fleet &amp; Interstate Logistics</p>', footer: 'Thank you for shipping with us.' },
+];
+const SEED_CALL_TYPES = [
+  { name1: 'Inbound Booking', amended_from: 'Customer pickup booking call' },
+  { name1: 'Dispatch Update', amended_from: 'Driver en-route checkpoint update' },
+  { name1: 'POD Confirmation', amended_from: 'Delivery proof confirmation call' },
+];
 
 const SEED_COUNTRIES = [
   { country_name: 'India', code: 'IN', date_format: 'dd-mm-yyyy', time_format: 'HH:mm:ss', time_zones: 'Asia/Kolkata' },
@@ -189,7 +220,7 @@ function clean(field, value) {
     throw new Problem(`${label} has an invalid value`);
   }
   if (field.fieldtype === 'Date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Problem(`${label} is not a date`);
-  if (field.fieldtype === 'Link' && ['Company', 'Vehicle', 'Driver', 'Asset', 'Customer', 'Supplier', 'Address', 'Delivery Note', 'Role'].includes(field.options)) {
+  if (field.fieldtype === 'Link' && ['Company', 'Vehicle', 'Driver', 'Asset', 'Customer', 'Supplier', 'Address', 'Delivery Note', 'Role', 'User', 'Branch', 'Department', 'Designation', 'Letter Head', 'Print Format', 'Email Template', 'Code List', 'Telephony Call Type'].includes(field.options)) {
     return String(value);
   }
   if (field.fieldtype === 'Link' && links[field.options] && !links[field.options].includes(value)) {
@@ -346,6 +377,74 @@ export async function getAssetsWorkspaceData() {
   };
 }
 
+export async function getFullHomeSummary() {
+  await ensureDefaultCompany();
+  const { rows } = await db.query('SELECT doctype, name, data FROM docs');
+  const byType = (dt) => rows.filter((r) => r.doctype === dt).map((r) => r.data);
+
+  const vehicles = byType('Vehicle');
+  const drivers = byType('Driver');
+  const trips = byType('Delivery Trip');
+  const shipments = byType('Shipment');
+  const notes = byType('Delivery Note');
+  const customers = byType('Customer');
+  const suppliers = byType('Supplier');
+  const companies = byType('Company');
+  const assets = byType('Asset');
+  const users = byType('User');
+  const userDoc = await getUserDoc();
+
+  const sum = (arr, k) => arr.reduce((a, x) => a + Number(x[k] || 0), 0);
+
+  return {
+    greetingName: userDoc.first_name || 'Administrator',
+    counts: {
+      vehicles: vehicles.length,
+      drivers: drivers.length,
+      activeDrivers: drivers.filter((d) => d.status === 'Active').length,
+      trips: trips.length,
+      activeTrips: trips.filter((t) => ['Scheduled', 'In Transit'].includes(t.status)).length,
+      completedTrips: trips.filter((t) => t.status === 'Completed').length,
+      shipments: shipments.length,
+      openShipments: shipments.filter((s) => ['Draft', 'Submitted', 'Booked'].includes(s.status)).length,
+      deliveryNotes: notes.length,
+      pendingNotes: notes.filter((n) => ['Draft', 'To Bill'].includes(n.status)).length,
+      customers: customers.length,
+      suppliers: suppliers.length,
+      assets: assets.length,
+      companies: companies.length,
+      users: Math.max(1, users.length),
+      errorLogs: 0,
+      failedJobs: 0,
+    },
+    financials: {
+      freightTotal: sum(trips, 'freight_amount'),
+      fuelTotal: sum(trips, 'fuel_cost'),
+      shipmentValue: sum(shipments, 'shipment_amount'),
+      deliveryNoteValue: sum(notes, 'grand_total'),
+      assetValue: sum(assets, 'value_after_depreciation'),
+    },
+    recentTrips: trips
+      .sort((a, b) => String(b.modified || '').localeCompare(String(a.modified || '')))
+      .slice(0, 5)
+      .map((t) => ({ name: t.name, vehicle: t.vehicle, customer: t.customer, status: t.status, freight_amount: Number(t.freight_amount || 0), fuel_cost: Number(t.fuel_cost || 0) })),
+    recentShipments: shipments
+      .sort((a, b) => String(b.modified || '').localeCompare(String(a.modified || '')))
+      .slice(0, 5)
+      .map((s) => ({ name: s.name, awb_number: s.awb_number, customer: s.delivery_customer, status: s.status, amount: Number(s.shipment_amount || 0) })),
+    company: companies[0]?.company_name || process.env.COMPANY_NAME || 'Demo Transport',
+    onboarding: [
+      { id: 'company', label: 'Company', sub: 'Verify your transport company profile', cta: 'Open Company', route: '/desk/company', done: companies.length > 0 },
+      { id: 'vehicles', label: 'Vehicles', sub: 'Add trucks and fleet vehicles', cta: 'Open Vehicles', route: '/desk/vehicle', done: vehicles.length > 0 },
+      { id: 'drivers', label: 'Drivers', sub: 'Register drivers and licenses', cta: 'Open Drivers', route: '/desk/driver', done: drivers.length > 0 },
+      { id: 'customers', label: 'Customers', sub: 'Add shippers and consignees', cta: 'Open Customers', route: '/desk/customer', done: customers.length > 0 },
+      { id: 'trips', label: 'Delivery Trips', sub: 'Schedule and dispatch your first trip', cta: 'Open Trips', route: '/desk/delivery-trip', done: trips.length > 0 },
+      { id: 'shipments', label: 'Shipments', sub: 'Track LR and consignment bookings', cta: 'Open Shipments', route: '/desk/shipment', done: shipments.length > 0 },
+      { id: 'settings', label: 'Global Defaults', sub: 'Confirm currency, country and distance unit', cta: 'Open Defaults', route: '/desk/global-defaults', done: rows.some((r) => r.doctype === 'Global Defaults') },
+    ],
+  };
+}
+
 export async function getHomeWorkspaceData() {
   await ensureDefaultCompany();
   const { rows } = await db.query('SELECT doctype, COUNT(*)::int AS cnt FROM docs GROUP BY doctype');
@@ -404,12 +503,50 @@ export async function getHomeWorkspaceData() {
   };
 }
 
+export async function getSystemHealthReport() {
+  const start = Date.now();
+  await db.query('SELECT 1');
+  const latency = Date.now() - start;
+  const { rows } = await db.query('SELECT doctype, COUNT(*)::int AS cnt FROM docs GROUP BY doctype ORDER BY doctype');
+  const totalDocs = rows.reduce((s, r) => s + r.cnt, 0);
+  const byDt = Object.fromEntries(rows.map((r) => [r.doctype, r.cnt]));
+  const mem = process.memoryUsage();
+  const stamp = now();
+  return {
+    doctype: 'System Health Report',
+    name: 'System Health Report',
+    docstatus: 0,
+    idx: 0,
+    owner: 'Administrator',
+    creation: stamp,
+    modified: stamp,
+    modified_by: 'Administrator',
+    node_version: process.version,
+    platform: `${process.platform} (${process.arch})`,
+    uptime_seconds: Math.round(process.uptime()),
+    memory_rss_mb: Number((mem.rss / 1048576).toFixed(1)),
+    heap_used_mb: Number((mem.heapUsed / 1048576).toFixed(1)),
+    server_time: new Date().toISOString(),
+    db_status: 'Connected (Neon PostgreSQL)',
+    db_latency_ms: latency,
+    total_documents: totalDocs,
+    active_users: Math.max(1, byDt.User || 0),
+    total_vehicles: byDt.Vehicle || 0,
+    module_summary: rows.map((r) => `${r.doctype}: ${r.cnt}`).join('\n'),
+  };
+}
+
 export async function ensureReferenceSeeds(doctype) {
   const seedMap = {
     Country: [SEED_COUNTRIES, 'country_name'],
     Currency: [SEED_CURRENCIES, 'currency_name'],
     UOM: [SEED_UOMS, 'uom_name'],
     Role: [SEED_ROLES, 'role_name'],
+    Branch: [SEED_BRANCHES, 'branch'],
+    Department: [SEED_DEPARTMENTS, 'department_name'],
+    Designation: [SEED_DESIGNATIONS, 'designation_name'],
+    'Letter Head': [SEED_LETTER_HEADS, 'letter_head_name'],
+    'Telephony Call Type': [SEED_CALL_TYPES, 'name1'],
   };
   if (!seedMap[doctype]) return;
   const [rows, key] = seedMap[doctype];
@@ -426,12 +563,14 @@ export async function ensureReferenceSeeds(doctype) {
 }
 
 export async function getDynamicLinks(doctype) {
-  if (['Country', 'Currency', 'UOM', 'Role'].includes(doctype)) {
+  if (['Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation', 'Letter Head', 'Telephony Call Type'].includes(doctype)) {
     await ensureReferenceSeeds(doctype);
   }
   if (doctype === 'Company') await ensureDefaultCompany();
-  if (['Company', 'Vehicle', 'Driver', 'Asset', 'Country', 'Currency', 'UOM', 'Role', 'Customer', 'Supplier', 'Address', 'Delivery Note'].includes(doctype)) {
+  if (['Company', 'Vehicle', 'Driver', 'Asset', 'Country', 'Currency', 'UOM', 'Role', 'User', 'Customer', 'Supplier', 'Address', 'Delivery Note', 'Branch', 'Department', 'Designation', 'Letter Head', 'Print Format', 'Email Template', 'Code List', 'Telephony Call Type'].includes(doctype)) {
     const { rows } = await db.query('SELECT name FROM docs WHERE doctype=$1 ORDER BY name ASC', [doctype]);
+    if (doctype === 'User' && !rows.some((r) => r.name === 'Administrator')) return ['Administrator', ...rows.map((r) => r.name)];
+    if (doctype === 'Print Format' && rows.length === 0) return ['Standard'];
     return rows.map((r) => r.name);
   }
   return Object.hasOwn(links, doctype) ? links[doctype] : [];
@@ -488,6 +627,9 @@ export async function saveChartConfig(user, chartName, config, reset = 0) {
 }
 
 export async function get(doctype, name) {
+  if (doctype === 'System Health Report') {
+    return getSystemHealthReport();
+  }
   if (doctype === 'User' && (name === 'Administrator' || !name)) {
     return getUserDoc();
   }
@@ -518,7 +660,7 @@ export async function get(doctype, name) {
     return { doctype: 'Language', name: code, language_code: code, language_name: languageNames[code] || code };
   }
 
-  if (['Country', 'Currency', 'UOM', 'Role'].includes(doctype)) {
+  if (['Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation', 'Letter Head', 'Telephony Call Type'].includes(doctype)) {
     await ensureReferenceSeeds(doctype);
   }
   const dt = known(doctype);
@@ -608,6 +750,24 @@ export async function save(input) {
     }
   }
   if (isNew && dt.name === 'Report') name = String(data.report_name || '').trim();
+  // Generic fallback naming for any ported Setup DocType
+  if (isNew && !name) {
+    if (typeof dt.autoname === 'string' && dt.autoname.startsWith('field:')) {
+      const fn = dt.autoname.slice(6);
+      name = String(data[fn] || input[fn] || '').trim();
+    } else if (typeof dt.autoname === 'string' && dt.autoname.includes('.#####')) {
+      const prefix = dt.autoname.split('.')[0];
+      const { rows } = await db.query('SELECT COUNT(*)::int AS cnt FROM docs WHERE doctype=$1', [dt.name]);
+      let seq = rows[0].cnt + 1;
+      name = `${prefix}${String(seq).padStart(5, '0')}`;
+      while ((await db.query('SELECT 1 FROM docs WHERE doctype=$1 AND name=$2', [dt.name, name])).rowCount) {
+        seq += 1;
+        name = `${prefix}${String(seq).padStart(5, '0')}`;
+      }
+    } else {
+      name = String(input.name || `${dt.name}-${Date.now()}`).trim();
+    }
+  }
   if (old && dt.name === 'Vehicle' && data.license_plate !== old.license_plate) {
     throw new Problem('License Plate cannot be changed');
   }
@@ -687,7 +847,7 @@ function matches(doc, [field, op, value]) {
 // Fleet-sized tables: filtering in memory keeps user input out of SQL.
 export async function list(doctype, { filters = [], orderBy = 'modified desc' } = {}) {
   if (doctype === 'Company') await ensureDefaultCompany();
-  if (['Country', 'Currency', 'UOM', 'Role'].includes(doctype)) {
+  if (['Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation', 'Letter Head', 'Telephony Call Type'].includes(doctype)) {
     await ensureReferenceSeeds(doctype);
   }
   known(doctype);

@@ -17,6 +17,7 @@ import {
   getAssetNames,
   getAssetStats,
   getAssetsWorkspaceData,
+  getFullHomeSummary,
   getSystemSettings,
   getHomeWorkspaceData,
   getUserDoc,
@@ -118,6 +119,7 @@ async function renderDesk() {
     if (u.language) boot.lang = u.language;
 
     // Align Home & Assets workspace EditorJS content blocks with our Node backend items
+    boot.home_page = 'Home';
     if (Array.isArray(boot.workspaces?.pages)) {
       const homeWs = boot.workspaces.pages.find((p) => p.name === 'Home');
       if (homeWs) {
@@ -152,6 +154,7 @@ async function renderDesk() {
     }
 
     // Align Home & Assets workspace EditorJS content blocks with our Node backend items
+    boot.home_page = 'Home';
     if (Array.isArray(boot.workspaces?.pages)) {
       const homeWs = boot.workspaces.pages.find((p) => p.name === 'Home');
       if (homeWs) {
@@ -185,7 +188,16 @@ async function renderDesk() {
       }
     }
 
-    return desk.replace(m[0], () => `${m[1]}${JSON.stringify(boot)}${m[3]}`);
+    // Clear any stale cached empty Page entries for Home/Assets/desktop from earlier runs
+    const cacheBust = `<script>try{localStorage.removeItem("_page:Home");localStorage.removeItem("_page:Assets");localStorage.removeItem("_page:desktop");}catch(e){}</script>`;
+    let patched = desk.replace(m[0], () => `${m[1]}${JSON.stringify(boot)}${m[3]}`);
+    const themeMode = (u.desk_theme || 'Light').toLowerCase();
+    if (themeMode === 'dark') {
+      patched = patched.replace('data-theme-mode="light" data-theme="light"', 'data-theme-mode="dark" data-theme="dark"');
+    } else if (themeMode === 'automatic') {
+      patched = patched.replace('data-theme-mode="light" data-theme="light"', 'data-theme-mode="automatic" data-theme="light"');
+    }
+    return patched.includes('</head>') ? patched.replace('</head>', () => `${cacheBust}</head>`) : `${cacheBust}${patched}`;
   } catch (err) {
     console.error('renderDesk boot patch error:', err.message);
     return desk;
@@ -393,60 +405,253 @@ const methods = {
   },
 
   // Desk pages & Workspaces (/desk/setup/home, /desk/assets, etc.)
+  'frappe.desk.desktop.get_home_summary': async () => ({ message: await getFullHomeSummary() }),
   'frappe.desk.desk_page.getpage': async (a) => {
     const name = a.name || 'Home';
-    const isHome = /^home$/i.test(name);
+    const isHome = /^home$/i.test(name) || /^desktop$/i.test(name);
     const isAssets = /^assets$/i.test(name);
-    const script = isHome || isAssets
-      ? `
+    const homeScript = `
+frappe.provide("frappe.pages");
+frappe.pages[${JSON.stringify(name)}] = frappe.pages[${JSON.stringify(name)}] || {};
 frappe.pages[${JSON.stringify(name)}].on_page_load = function(wrapper) {
-  var page = frappe.ui.make_app_page({ parent: wrapper, title: ${JSON.stringify(isAssets ? 'Assets' : 'Home')}, single_column: true });
+  var page = frappe.ui.make_app_page({ parent: wrapper, title: "Home", single_column: true });
   var $main = $(page.main);
+  var dismissedKey = "transport_home_onboarding_dismissed";
+  var skippedKey = "transport_home_onboarding_skipped";
+  var getSkipped = function() { try { return JSON.parse(localStorage.getItem(skippedKey) || "[]"); } catch(e) { return []; } };
+  var fmtINR = function(v) {
+    return "₹ " + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  var greeting = function() {
+    var h = new Date().getHours();
+    return h < 12 ? "Good morning" : (h < 17 ? "Good afternoon" : "Good evening");
+  };
+  var esc = function(s) { return frappe.utils.escape_html(String(s == null ? "" : s)); };
+  var badgeColor = function(st) {
+    if (st === "Completed" || st === "Delivered" || st === "Active") return "green";
+    if (st === "In Transit" || st === "In Progress" || st === "To Bill") return "orange";
+    if (st === "Scheduled" || st === "Booked" || st === "Submitted") return "blue";
+    if (st === "Cancelled" || st === "Suspended") return "red";
+    return "gray";
+  };
+
   var render = function() {
     frappe.call({
-      method: "frappe.desk.desktop.get_desktop_page",
-      args: { page: { name: ${JSON.stringify(isAssets ? 'Assets' : 'Home')}, title: ${JSON.stringify(isAssets ? 'Assets' : 'Home')}, public: 1 } },
+      method: "frappe.desk.desktop.get_home_summary",
       type: "GET",
       callback: function(r) {
         var d = r.message || {};
-        var shortcuts = (d.shortcuts && d.shortcuts.items) || [];
-        var cards = (d.cards && d.cards.items) || [];
-        var routeFor = function(it) {
-          if (it.type === "Dashboard" || it.link_type === "Dashboard") return "/desk/" + (it.link_to === "Asset" ? "assets" : it.link_to.toLowerCase()) + "/dashboard-view/" + encodeURIComponent(it.link_to);
-          return "/desk/" + frappe.router.slug(it.link_to);
-        };
+        var c = d.counts || {};
+        var f = d.financials || {};
+        var steps = d.onboarding || [];
+        var skipped = getSkipped();
+        var doneCount = steps.filter(function(s) { return s.done; }).length;
+        var skipCount = steps.filter(function(s) { return !s.done && skipped.indexOf(s.id) !== -1; }).length;
+        var activeIdx = steps.findIndex(function(s) { return !s.done && skipped.indexOf(s.id) === -1; });
+        var dismissed = localStorage.getItem(dismissedKey) === "1";
+
+        var onboardingHtml = "";
+        if (!dismissed && steps.length) {
+          var segs = steps.map(function(s) {
+            var bg = s.done ? "var(--text-color)" : (skipped.indexOf(s.id) !== -1 ? "var(--gray-500)" : "var(--border-color)");
+            return '<div style="height:3px;flex:1;border-radius:99px;background:' + bg + ';"></div>';
+          }).join("");
+          var stepRows = steps.map(function(s, i) {
+            var isSkipped = !s.done && skipped.indexOf(s.id) !== -1;
+            var isActive = i === activeIdx;
+            if (isActive) {
+              return '<div style="border:1px solid var(--border-color);border-radius:10px;padding:14px 16px;margin:8px 0;background:var(--fg-color);">'
+                + '<div style="font-size:13.5px;font-weight:600;color:var(--text-color);">' + esc(s.label) + ' <span style="font-weight:400;color:var(--text-muted);margin-left:6px;">' + esc(s.sub) + '</span></div>'
+                + '<div style="margin-top:10px;display:flex;gap:8px;align-items:center;">'
+                + '<a href="' + s.route + '" class="btn btn-default btn-sm" style="background:var(--text-color);color:var(--bg-color);border:none;font-weight:500;">' + esc(s.cta) + ' &rarr;</a>'
+                + '<button type="button" class="btn btn-default btn-sm js-ob-skip" data-id="' + s.id + '">Skip</button>'
+                + '</div></div>';
+            }
+            var icon = s.done ? '<span style="color:#16a34a;margin-right:8px;">&#10003;</span>' : (isSkipped ? '<span style="color:var(--text-muted);margin-right:8px;">&#9675;</span>' : '<span style="color:var(--text-muted);margin-right:8px;">&#8226;</span>');
+            var rightTag = s.done ? '<span style="font-size:11.5px;color:#16a34a;">Done</span>' : (isSkipped ? '<span style="font-size:11.5px;color:var(--text-muted);">Skipped</span>' : '');
+            return '<a href="' + s.route + '" style="display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:8px;text-decoration:none;color:var(--text-color);font-size:13px;">'
+              + '<span>' + icon + '<b>' + esc(s.label) + '</b> <span style="color:var(--text-muted);margin-left:6px;">' + esc(s.sub) + '</span></span>'
+              + rightTag + '</a>';
+          }).join("");
+
+          onboardingHtml = '<div style="border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:20px 22px;margin-bottom:20px;">'
+            + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">'
+            + '<div><div style="font-size:16px;font-weight:600;color:var(--text-color);">' + greeting() + ', ' + esc(d.greetingName || "Administrator") + '</div>'
+            + '<div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">Get to know Transport ERP &middot; ' + doneCount + ' of ' + steps.length + ' done' + (skipCount ? ' &middot; ' + skipCount + ' skipped' : '') + '</div></div>'
+            + '<button type="button" class="btn btn-xs btn-default js-ob-dismiss" style="background:transparent;border:none;color:var(--text-muted);font-size:12.5px;">Dismiss</button></div>'
+            + '<div style="display:flex;gap:6px;margin:14px 0 12px;">' + segs + '</div>'
+            + stepRows + '</div>';
+        }
+
+        var shortcuts = [
+          { label: "New Vehicle", route: "/desk/vehicle/new-vehicle-1" },
+          { label: "New Driver", route: "/desk/driver/new-driver-1" },
+          { label: "New Delivery Trip", route: "/desk/delivery-trip/new-delivery-trip-1" },
+          { label: "New Shipment", route: "/desk/shipment/new-shipment-1" },
+          { label: "New Delivery Note", route: "/desk/delivery-note/new-delivery-note-1" },
+          { label: "New Customer", route: "/desk/customer/new-customer-1" }
+        ];
         var scHtml = shortcuts.map(function(s) {
-          var badge = typeof s.count === "number" ? '<span class="indicator-pill no-indicator-dot whitespace-nowrap gray">' + s.count + '</span>' : '';
-          return '<a href="' + routeFor(s) + '" class="widget shortcut-widget-box" style="text-decoration:none;color:inherit;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid var(--border-color);border-radius:8px;background:var(--card-bg);">'
-            + '<span class="ellipsis" style="font-weight:500;font-size:13px;">' + frappe.utils.escape_html(s.label) + '</span>'
-            + badge + '</a>';
-        }).join('');
-        var cardHtml = cards.map(function(c) {
-          var links = (c.links || []).map(function(l) {
-            return '<a href="' + routeFor(l) + '" class="link-item ellipsis" style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;color:var(--text-color);text-decoration:none;font-size:13px;">'
-              + '<span>' + frappe.utils.escape_html(l.label) + '</span>'
-              + '<span style="color:var(--text-muted);font-size:12px;">&#8599;</span></a>';
-          }).join('');
-          return '<div class="widget links-widget-box" style="border:1px solid var(--border-color);border-radius:8px;background:var(--card-bg);padding:14px 16px;">'
-            + '<div style="font-weight:600;font-size:14px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border-color);">' + frappe.utils.escape_html(c.label) + '</div>'
-            + links + '</div>';
-        }).join('');
+          return '<a href="' + s.route + '" style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border:1px solid var(--border-color);border-radius:10px;background:var(--card-bg);color:var(--text-color);text-decoration:none;font-size:13px;font-weight:500;">'
+            + '<span>' + esc(s.label) + '</span><span style="color:var(--text-muted);font-size:13px;">&#8599;</span></a>';
+        }).join("");
+
+        // Bar chart: Trip Freight vs Fuel Cost
+        var maxVal = Math.max(1, f.freightTotal || 0, f.fuelTotal || 0, f.shipmentValue || 0, f.deliveryNoteValue || 0);
+        var barRow = function(lbl, val, col) {
+          var pct = Math.max(2, Math.round((Number(val || 0) / maxVal) * 100));
+          return '<div style="margin-bottom:10px;">'
+            + '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;"><span style="color:var(--text-muted);">' + lbl + '</span><span style="font-weight:600;color:var(--text-color);">' + fmtINR(val) + '</span></div>'
+            + '<div style="height:8px;border-radius:99px;background:var(--control-bg);overflow:hidden;"><div style="height:100%;width:' + pct + '%;background:' + col + ';border-radius:99px;"></div></div></div>';
+        };
+        var chartsHtml = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:18px;">'
+          + '<div style="border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:18px 20px;">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;"><span style="font-weight:600;font-size:13.5px;color:var(--text-color);">Profit and Loss (Transport)</span>'
+          + '<a href="/desk/accounts/dashboard-view/Accounts" style="font-size:12px;color:var(--text-muted);text-decoration:none;">Open Accounts &nearr;</a></div>'
+          + ((f.freightTotal || f.fuelTotal || f.shipmentValue)
+            ? barRow("Trip Freight", f.freightTotal, "#2490EF")
+              + barRow("Est. Fuel Cost", f.fuelTotal, "#F59E0B")
+              + barRow("Shipments Value", f.shipmentValue, "#10B981")
+              + barRow("Delivery Notes", f.deliveryNoteValue, "#6366F1")
+            : '<div style="padding:36px 0;text-align:center;color:var(--text-muted);font-size:13px;">Your income and expenses over the year, and what&#39;s left as profit.</div>')
+          + '</div>'
+          + '<div style="border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:18px 20px;display:flex;flex-direction:column;justify-content:space-between;">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;"><span style="font-weight:600;font-size:13.5px;color:var(--text-color);">Bank Balance</span>'
+          + '<span style="font-size:11.5px;color:var(--text-muted);border:1px solid var(--border-color);border-radius:6px;padding:3px 8px;">Last Year &middot; Monthly</span></div>'
+          + '<div style="border:1px solid var(--border-color);border-radius:8px;background:var(--control-bg);padding:14px 16px;font-size:12.5px;color:var(--text-muted);display:flex;gap:10px;align-items:flex-start;">'
+          + '<span style="color:#F59E0B;font-size:15px;">&#9888;</span>'
+          + '<span>Choose a bank account in this chart&#39;s filters, or set a default bank account on <b>' + esc(d.company || "Company") + '</b>, to see its balance.</span></div>'
+          + '</div></div>';
+
+        var card = function(lbl, val, route, color) {
+          return '<a href="' + route + '" style="display:block;border:1px solid var(--border-color);border-radius:10px;background:var(--card-bg);padding:14px 16px;text-decoration:none;">'
+            + '<div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">' + esc(lbl) + '</div>'
+            + '<div style="font-size:20px;font-weight:600;color:' + (color || 'var(--text-color)') + ';">' + esc(val) + '</div></a>';
+        };
+        var kpiHtml = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:20px;">'
+          + card("Freight Invoiced", fmtINR(f.freightTotal), "/desk/delivery-trip")
+          + card("Est. Fuel Spend", fmtINR(f.fuelTotal), "/desk/delivery-trip")
+          + card("Shipments Value", fmtINR(f.shipmentValue), "/desk/shipment")
+          + card("Delivery Notes", fmtINR(f.deliveryNoteValue), "/desk/delivery-note")
+          + card("Active Trips", c.activeTrips || 0, "/desk/delivery-trip")
+          + card("Completed Trips", c.completedTrips || 0, "/desk/delivery-trip")
+          + card("Open Shipments", c.openShipments || 0, "/desk/shipment")
+          + card("Pending Notes", c.pendingNotes || 0, "/desk/delivery-note")
+          + card("Active Customers", c.customers || 0, "/desk/customer")
+          + card("Active Suppliers", c.suppliers || 0, "/desk/supplier")
+          + card("Total Vehicles", c.vehicles || 0, "/desk/vehicle")
+          + card("Total Drivers", c.drivers || 0, "/desk/driver")
+          + '</div>';
+
+        var tripRows = (d.recentTrips || []).map(function(t) {
+          return '<a href="/desk/delivery-trip/' + encodeURIComponent(t.name) + '" style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px;border-bottom:1px solid var(--border-color);text-decoration:none;color:var(--text-color);font-size:12.5px;">'
+            + '<span><b>' + esc(t.name) + '</b> <span style="color:var(--text-muted);margin-left:6px;">' + esc(t.vehicle || "") + '</span></span>'
+            + '<span class="indicator-pill no-indicator-dot ' + badgeColor(t.status) + '">' + esc(t.status) + '</span></a>';
+        }).join("") || '<div style="padding:28px 0;text-align:center;color:var(--text-muted);font-size:13px;">No Data...</div>';
+
+        var shipRows = (d.recentShipments || []).map(function(s) {
+          return '<a href="/desk/shipment/' + encodeURIComponent(s.name) + '" style="display:flex;justify-content:space-between;align-items:center;padding:10px 4px;border-bottom:1px solid var(--border-color);text-decoration:none;color:var(--text-color);font-size:12.5px;">'
+            + '<span><b>' + esc(s.awb_number || s.name) + '</b> <span style="color:var(--text-muted);margin-left:6px;">' + esc(s.customer || "") + '</span></span>'
+            + '<span class="indicator-pill no-indicator-dot ' + badgeColor(s.status) + '">' + esc(s.status) + '</span></a>';
+        }).join("") || '<div style="padding:28px 0;text-align:center;color:var(--text-muted);font-size:13px;">No Data...</div>';
+
+        var quickHtml = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:20px;">'
+          + '<div style="border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:16px 18px;">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><span style="font-weight:600;font-size:13.5px;color:var(--text-color);">Recent Delivery Trips</span>'
+          + '<a href="/desk/delivery-trip/new-delivery-trip-1" style="color:var(--text-muted);text-decoration:none;font-size:16px;" title="New">+</a></div>'
+          + tripRows
+          + '<a href="/desk/delivery-trip" class="btn btn-default btn-sm btn-block" style="margin-top:12px;">View List</a></div>'
+          + '<div style="border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:16px 18px;">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><span style="font-weight:600;font-size:13.5px;color:var(--text-color);">Open Shipments</span>'
+          + '<a href="/desk/shipment/new-shipment-1" style="color:var(--text-muted);text-decoration:none;font-size:16px;" title="New">+</a></div>'
+          + shipRows
+          + '<a href="/desk/shipment" class="btn btn-default btn-sm btn-block" style="margin-top:12px;">View List</a></div></div>';
+
+        var bottomHtml = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">'
+          + card("Users", c.users || 1, "/desk/user?enabled=1", "#22c55e")
+          + card("Error Logs", c.errorLogs || 0, "/desk/system-settings", "#ef4444")
+          + card("Failed Scheduled Jobs", c.failedJobs || 0, "/desk/system-settings", "#ef4444")
+          + '</div>';
+
         $main.html(
-          '<div style="padding:16px 20px;max-width:1200px;">'
-          + '<div style="font-size:13px;font-weight:600;color:var(--text-muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.03em;">Your Shortcuts</div>'
-          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-bottom:24px;">' + scHtml + '</div>'
-          + '<div style="font-size:13px;font-weight:600;color:var(--text-muted);margin-bottom:10px;text-transform:uppercase;letter-spacing:.03em;">Modules &amp; Masters</div>'
-          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;">' + cardHtml + '</div>'
+          '<div style="padding:18px 22px 40px;max-width:1180px;margin:0 auto;">'
+          + onboardingHtml
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin-bottom:18px;">' + scHtml + '</div>'
+          + chartsHtml + kpiHtml + quickHtml + bottomHtml
           + '</div>'
         );
+
+        $main.find(".js-ob-dismiss").on("click", function() { localStorage.setItem(dismissedKey, "1"); render(); });
+        $main.find(".js-ob-skip").on("click", function() {
+          var id = $(this).attr("data-id");
+          var list = getSkipped();
+          if (list.indexOf(id) === -1) list.push(id);
+          localStorage.setItem(skippedKey, JSON.stringify(list));
+          render();
+        });
       }
     });
   };
   $(wrapper).on("show", render);
   render();
 };
-`
-      : '';
+`;
+    const assetsScript = `
+frappe.pages[${JSON.stringify(name)}].on_page_load = function(wrapper) {
+  var page = frappe.ui.make_app_page({ parent: wrapper, title: "Assets", single_column: true });
+  var $main = $(page.main);
+  var render = function() {
+    frappe.call({
+      method: "frappe.desk.desktop.get_desktop_page",
+      args: { page: { name: "Assets", title: "Assets", public: 1 } },
+      type: "GET",
+      callback: function(r) {
+        var d = r.message || {};
+        var shortcuts = (d.shortcuts && d.shortcuts.items) || [];
+        var cards = (d.cards && d.cards.items) || [];
+        var routeFor = function(it) {
+          if (it.type === "Dashboard" || it.link_type === "Dashboard") return "/desk/assets/dashboard-view/" + encodeURIComponent(it.link_to);
+          return "/desk/" + frappe.router.slug(it.link_to);
+        };
+        var scHtml = shortcuts.map(function(s) {
+          var badge = typeof s.count === "number" ? '<span class="indicator-pill no-indicator-dot gray">' + s.count + '</span>' : '';
+          return '<a href="' + routeFor(s) + '" style="text-decoration:none;color:var(--text-color);display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid var(--border-color);border-radius:10px;background:var(--card-bg);">'
+            + '<span style="font-weight:500;font-size:13px;">' + frappe.utils.escape_html(s.label) + '</span>' + badge + '</a>';
+        }).join('');
+        var cardHtml = cards.map(function(c) {
+          var links = (c.links || []).map(function(l) {
+            return '<a href="' + routeFor(l) + '" style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;color:var(--text-color);text-decoration:none;font-size:13px;">'
+              + '<span>' + frappe.utils.escape_html(l.label) + '</span><span style="color:var(--text-muted);">&#8599;</span></a>';
+          }).join('');
+          return '<div style="border:1px solid var(--border-color);border-radius:10px;background:var(--card-bg);padding:14px 16px;">'
+            + '<div style="font-weight:600;font-size:14px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border-color);">' + frappe.utils.escape_html(c.label) + '</div>' + links + '</div>';
+        }).join('');
+        $main.html('<div style="padding:18px 22px;max-width:1180px;margin:0 auto;">'
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:20px;">' + scHtml + '</div>'
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;">' + cardHtml + '</div></div>');
+      }
+    });
+  };
+  $(wrapper).on("show", render);
+  render();
+};
+`;
+    const isPermMgr = name === 'permission-manager';
+    const permScript = `
+frappe.pages["permission-manager"].on_page_load = function(wrapper) {
+  var page = frappe.ui.make_app_page({ parent: wrapper, title: "Role Permissions Manager", single_column: true });
+  var dts = ["Vehicle","Driver","Delivery Trip","Shipment","Delivery Note","Customer","Supplier","Address","Asset","Asset Depreciation Schedule","Asset Movement","Company","User","Role","Branch","Department","Designation","System Settings","Global Defaults","Delivery Settings","Print Settings"];
+  var rows = dts.map(function(dt) {
+    return '<tr><td style="font-weight:500;">' + dt + '</td><td>System Manager</td><td>&#10003;</td><td>&#10003;</td><td>&#10003;</td><td>&#10003;</td><td><a href="/desk/' + frappe.router.slug(dt) + '">Open &nearr;</a></td></tr>';
+  }).join('');
+  $(page.main).html('<div style="padding:18px 22px;max-width:1100px;margin:0 auto;">'
+    + '<div style="border:1px solid var(--border-color);border-radius:10px;background:var(--card-bg);overflow:hidden;">'
+    + '<div style="padding:14px 16px;border-bottom:1px solid var(--border-color);font-weight:600;">Active Permissions (Single-User Administrator Mode)</div>'
+    + '<table class="table table-hover" style="margin:0;font-size:13px;"><thead><tr><th>DocType</th><th>Role</th><th>Read</th><th>Write</th><th>Create</th><th>Delete</th><th>Link</th></tr></thead><tbody>' + rows + '</tbody></table>'
+    + '</div></div>');
+};
+`;
+    const script = isHome ? homeScript : (isAssets ? assetsScript : (isPermMgr ? permScript : ''));
     return {
       docs: [{
         doctype: 'Page',
@@ -613,7 +818,11 @@ app.use('/assets', express.static(fileURLToPath(new URL('../public/assets', impo
 
 app.get('/login', (req, res) => res.type('html').send(loginPage));
 app.post(['/login', '/api/method/login'], login);
-app.get(['/', '/desk{/*path}'], async (req, res) => {
+app.get('/', (req, res) => {
+  if (!loggedIn(req)) return res.redirect('/login');
+  return res.redirect('/desk/setup/home');
+});
+app.get('/desk{/*path}', async (req, res) => {
   if (!loggedIn(req)) return res.redirect('/login');
   res.type('html').send(await renderDesk());
 });
