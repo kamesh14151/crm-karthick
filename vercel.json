@@ -1,0 +1,13 @@
+{
+  "framework": null,
+  "outputDirectory": "public",
+  "regions": ["bom1"],
+  "functions": { "api/index.js": { "includeFiles": "fixtures/**" } },
+  "rewrites": [
+    { "source": "/", "destination": "/api" },
+    { "source": "/login", "destination": "/api" },
+    { "source": "/desk", "destination": "/api" },
+    { "source": "/desk/:path*", "destination": "/api" },
+    { "source": "/api/:path*", "destination": "/api" }
+  ]
+}
