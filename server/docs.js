@@ -168,7 +168,10 @@ const STANDARD_REPORTS = [
   { name: 'Fixed Asset Register', report_name: 'Fixed Asset Register', ref_doctype: 'Asset', report_type: 'Script Report', module: 'Assets', is_standard: 'Yes', disabled: 0 },
   { name: 'Asset Depreciation Ledger', report_name: 'Asset Depreciation Ledger', ref_doctype: 'Asset Depreciation Schedule', report_type: 'Script Report', module: 'Assets', is_standard: 'Yes', disabled: 0 },
   { name: 'Asset Activity', report_name: 'Asset Activity', ref_doctype: 'Asset Movement', report_type: 'Script Report', module: 'Assets', is_standard: 'Yes', disabled: 0 },
+  { name: 'General Ledger', report_name: 'General Ledger', ref_doctype: 'GL Entry', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
   { name: 'Profit and Loss Statement', report_name: 'Profit and Loss Statement', ref_doctype: 'GL Entry', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
+  { name: 'Balance Sheet', report_name: 'Balance Sheet', ref_doctype: 'GL Entry', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
+  { name: 'Trial Balance', report_name: 'Trial Balance', ref_doctype: 'GL Entry', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
   { name: 'Accounts Receivable', report_name: 'Accounts Receivable', ref_doctype: 'Sales Invoice', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
   { name: 'Accounts Payable', report_name: 'Accounts Payable', ref_doctype: 'Purchase Invoice', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
   { name: 'Budget Variance Report', report_name: 'Budget Variance Report', ref_doctype: 'Cost Center', report_type: 'Script Report', module: 'Accounts', is_standard: 'Yes', disabled: 0 },
@@ -951,7 +954,7 @@ export async function save(input) {
       const fn = dt.autoname.slice(6);
       name = String(data[fn] || input[fn] || '').trim();
     } else if (typeof dt.autoname === 'string' && dt.autoname.includes('.YYYY.-')) {
-      const prefix = `${dt.autoname.split('.')[0]}-${now().slice(0, 4)}-`;
+      const prefix = `${dt.autoname.split('.')[0].replace(/-+$/, '')}-${now().slice(0, 4)}-`;
       const { rows } = await db.query('SELECT COUNT(*)::int AS cnt FROM docs WHERE doctype=$1', [dt.name]);
       let seq = rows[0].cnt + 1;
       name = `${prefix}${String(seq).padStart(5, '0')}`;

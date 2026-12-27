@@ -84,6 +84,7 @@ async function renderDesk() {
     if (!m) return desk;
     const boot = JSON.parse(m[2]);
     if (boot.sysdefaults) {
+      boot.sysdefaults.use_classic_charts = '1';
       for (const k of ['app_name', 'time_format', 'first_day_of_the_week', 'session_expiry', 'date_format', 'number_format', 'disable_document_sharing', 'apply_strict_user_permissions', 'show_external_link_warning', 'enable_telemetry']) {
         if (sys[k] !== undefined && sys[k] !== null && sys[k] !== '') boot.sysdefaults[k] = sys[k];
       }
@@ -168,8 +169,9 @@ async function renderDesk() {
     }
 
     // Clear any stale cached empty Page entries for Home/Assets/desktop from earlier runs
-    const cacheBust = `<script>try{localStorage.removeItem("_page:Home");localStorage.removeItem("_page:Assets");localStorage.removeItem("_page:desktop");}catch(e){}</script>`;
+    const cacheBust = `<script>try{localStorage.removeItem("_page:Home");localStorage.removeItem("_page:Assets");localStorage.removeItem("_page:desktop");localStorage.removeItem("_page:dashboard-view");}catch(e){}</script>`;
     let patched = desk.replace(m[0], () => `${m[1]}${JSON.stringify(boot)}${m[3]}`);
+    patched = patched.replace('data-island="" data-island-css=""', 'data-island="/assets/crm/flow-assistant.js" data-island-css=""');
     const themeMode = (u.desk_theme || 'Light').toLowerCase();
     if (themeMode === 'dark') {
       patched = patched.replace('data-theme-mode="light" data-theme="light"', 'data-theme-mode="dark" data-theme="dark"');
@@ -181,6 +183,186 @@ async function renderDesk() {
     console.error('renderDesk boot patch error:', err.message);
     return desk;
   }
+}
+
+function fmtINR(n) {
+  return `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+}
+
+async function handleFlowChat(rawMessage) {
+  const q = String(rawMessage || '').trim();
+  const lq = q.toLowerCase();
+  const [summary, acc] = await Promise.all([getFullHomeSummary(), getAccountsStats()]);
+
+  const includesAny = (words) => words.some((w) => lq.includes(w));
+
+  // Search for a specific vehicle plate (e.g. TN-01-AB-1234 or partial)
+  if (includesAny(['vehicle', 'truck', 'fleet', 'lorry', 'plate', 'reg'])) {
+    const vehicles = await list('Vehicle');
+    const hit = vehicles.find((v) => v.license_plate && lq.includes(String(v.license_plate).toLowerCase()));
+    if (hit) {
+      return {
+        engine: 'Live Neon Query',
+        reply: `**${hit.license_plate}**\nMake / Model: ${hit.make || '-'} ${hit.model || ''}\nFuel: ${hit.fuel_type || '-'}\nOdometer: ${hit.last_odometer ?? 0} km\nChassis: ${hit.chassis_no || '-'}`,
+        actions: [{ label: `Open ${hit.license_plate}`, route: `/desk/vehicle/${encodeURIComponent(hit.name)}` }],
+      };
+    }
+    const sample = vehicles.slice(0, 6).map((v) => `• ${v.license_plate} — ${v.make || ''} ${v.model || ''} (${v.fuel_type || 'Diesel'})`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Fleet Overview (${vehicles.length} vehicles)**\n${sample || 'No vehicles recorded yet.'}${vehicles.length > 6 ? `\n…and ${vehicles.length - 6} more.` : ''}`,
+      actions: [
+        { label: 'View Vehicles', route: '/desk/vehicle' },
+        { label: 'New Vehicle', route: '/desk/vehicle/new-vehicle-1' },
+      ],
+    };
+  }
+
+  if (includesAny(['driver', 'license', 'licence'])) {
+    const drivers = await list('Driver');
+    const active = drivers.filter((d) => d.status === 'Active');
+    const lines = drivers.slice(0, 6).map((d) => `• ${d.full_name || d.name} — ${d.status || 'Active'}${d.license_number ? ` (${d.license_number})` : ''}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Drivers (${drivers.length} total, ${active.length} active)**\n${lines || 'No drivers recorded yet.'}`,
+      actions: [
+        { label: 'View Drivers', route: '/desk/driver' },
+        { label: 'New Driver', route: '/desk/driver/new-driver-1' },
+      ],
+    };
+  }
+
+  if (includesAny(['trip', 'dispatch', 'delivery trip'])) {
+    const trips = await list('Delivery Trip');
+    const active = trips.filter((t) => ['Scheduled', 'In Transit'].includes(t.status));
+    const lines = trips.slice(0, 6).map((t) => `• ${t.name} — ${t.vehicle || '-'} (${t.status || 'Draft'}) · ${fmtINR(t.freight_amount)}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Delivery Trips (${trips.length} total, ${active.length} active)**\nTotal Freight: ${fmtINR(summary.financials.freightTotal)}\nTotal Fuel Cost: ${fmtINR(summary.financials.fuelTotal)}\n\n${lines || 'No trips recorded yet.'}`,
+      actions: [
+        { label: 'View Delivery Trips', route: '/desk/delivery-trip' },
+        { label: 'New Trip', route: '/desk/delivery-trip/new-delivery-trip-1' },
+      ],
+    };
+  }
+
+  if (includesAny(['shipment', 'consignment', 'lr', 'awb'])) {
+    const shipments = await list('Shipment');
+    const lines = shipments.slice(0, 6).map((s) => `• ${s.name} — ${s.delivery_customer || '-'} (${s.status || 'Draft'}) · ${fmtINR(s.shipment_amount)}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Shipments (${shipments.length} total, ${summary.counts.openShipments} open)**\nTotal Value: ${fmtINR(summary.financials.shipmentValue)}\n\n${lines || 'No shipments recorded yet.'}`,
+      actions: [{ label: 'View Shipments', route: '/desk/shipment' }],
+    };
+  }
+
+  if (includesAny(['purchase', 'vendor', 'bill', 'expense', 'payable', 'fuel bill'])) {
+    const bills = await list('Purchase Invoice');
+    const unpaid = bills.filter((b) => ['Unpaid', 'Partly Paid', 'Overdue'].includes(b.status));
+    const lines = bills.slice(0, 6).map((b) => `• ${b.name} — ${b.supplier || '-'} · ${fmtINR(b.grand_total)} (${b.status})`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Purchase Invoices / Vendor Bills (${bills.length} total, ${unpaid.length} pending)**\nTotal Billed: ${fmtINR(acc.incomingBills)}\nPayments Made: ${fmtINR(acc.outgoingPay)}\nAccounts Payable: ${fmtINR(acc.apOutstanding)}\n\n${lines || 'No bills recorded yet.'}`,
+      actions: [
+        { label: 'View Purchase Invoices', route: '/desk/purchase-invoice' },
+        { label: 'Payments', route: '/desk/payment-entry' },
+      ],
+    };
+  }
+
+  if (includesAny(['invoice', 'sales', 'overdue', 'receivable', 'revenue', 'income'])) {
+    const invs = await list('Sales Invoice');
+    const overdue = invs.filter((i) => ['Unpaid', 'Partly Paid', 'Overdue'].includes(i.status));
+    const target = lq.includes('overdue') || lq.includes('pending') || lq.includes('unpaid') ? overdue : invs;
+    const lines = target.slice(0, 6).map((i) => `• ${i.name} — ${i.customer || '-'} · ${fmtINR(i.grand_total)} (${i.status})`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Sales Invoices (${invs.length} total, ${overdue.length} unpaid/overdue)**\nSales Invoiced: ${fmtINR(acc.outgoingBills)}\nPayments Received: ${fmtINR(acc.incomingPay)}\nReceivable Balance: ${fmtINR(acc.arOutstanding)}\n\n${lines || 'No matching invoices found.'}`,
+      actions: [
+        { label: 'View Sales Invoices', route: '/desk/sales-invoice' },
+        { label: 'Accounts Dashboard', route: '/desk/accounts/dashboard-view/Accounts' },
+      ],
+    };
+  }
+
+  if (includesAny(['bank', 'cash', 'balance', 'profit', 'loss', 'p&l', 'account', 'finance'])) {
+    const netProfit = acc.outgoingBills - acc.incomingBills;
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Financial Snapshot — ${summary.company}**\nBank Balance: ${fmtINR(acc.bankBalance)}\nSales Invoiced: ${fmtINR(acc.outgoingBills)}\nPayments Received: ${fmtINR(acc.incomingPay)}\nPurchases Billed: ${fmtINR(acc.incomingBills)}\nPayments Made: ${fmtINR(acc.outgoingPay)}\nNet Operating Surplus: ${fmtINR(netProfit)}\nAR Outstanding: ${fmtINR(acc.arOutstanding)} · AP Outstanding: ${fmtINR(acc.apOutstanding)}`,
+      actions: [
+        { label: 'Accounts Dashboard', route: '/desk/accounts/dashboard-view/Accounts' },
+        { label: 'Bank Account', route: '/desk/bank-account' },
+        { label: 'Payment Entry', route: '/desk/payment-entry' },
+      ],
+    };
+  }
+
+  if (includesAny(['asset', 'depreciation', 'equipment'])) {
+    const st = await getAssetStats();
+    const lines = st.assets.slice(0, 6).map((a) => `• ${a.asset_name || a.name} — ${fmtINR(a.value_after_depreciation ?? a.gross_purchase_amount)}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Assets (${st.totalAssets} total)**\nCurrent Value: ${fmtINR(st.totalValue)}\n\n${lines || 'No assets recorded yet.'}`,
+      actions: [
+        { label: 'View Assets', route: '/desk/asset' },
+        { label: 'Asset Dashboard', route: '/desk/assets/dashboard-view/Asset' },
+      ],
+    };
+  }
+
+  if (includesAny(['customer', 'client', 'shipper'])) {
+    const rows = await list('Customer');
+    const lines = rows.slice(0, 8).map((c) => `• ${c.customer_name || c.name}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Customers (${rows.length})**\n${lines || 'No customers recorded yet.'}`,
+      actions: [{ label: 'View Customers', route: '/desk/customer' }],
+    };
+  }
+
+  if (includesAny(['supplier', 'vendor'])) {
+    const rows = await list('Supplier');
+    const lines = rows.slice(0, 8).map((s) => `• ${s.supplier_name || s.name}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Suppliers (${rows.length})**\n${lines || 'No suppliers recorded yet.'}`,
+      actions: [{ label: 'View Suppliers', route: '/desk/supplier' }],
+    };
+  }
+
+  if (includesAny(['todo', 'task', 'open task'])) {
+    const todos = await list('ToDo');
+    const open = todos.filter((t) => t.status === 'Open');
+    const lines = open.slice(0, 6).map((t) => `• ${t.name} — ${t.description || 'Task'}`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Open ToDos (${open.length} of ${todos.length})**\n${lines || 'No open ToDos!'}`,
+      actions: [{ label: 'View ToDos', route: '/desk/todo' }],
+    };
+  }
+
+  if (includesAny(['event', 'calendar', 'schedule', 'meeting'])) {
+    const events = await list('Event');
+    const lines = events.slice(0, 6).map((e) => `• ${e.subject || e.name} (${e.starts_on || 'TBD'})`).join('\n');
+    return {
+      engine: 'Live Neon Query',
+      reply: `**Events (${events.length})**\n${lines || 'No upcoming events scheduled.'}`,
+      actions: [{ label: 'View Events', route: '/desk/event' }],
+    };
+  }
+
+  // Default: rich live summary
+  return {
+    engine: 'Live Neon Query',
+    reply: `**${summary.company} — Live Summary**\n• Fleet: **${summary.counts.vehicles}** vehicles · **${summary.counts.drivers}** drivers (${summary.counts.activeDrivers} active)\n• Operations: **${summary.counts.trips}** delivery trips (${summary.counts.activeTrips} active) · **${summary.counts.shipments}** shipments\n• Parties: **${summary.counts.customers}** customers · **${summary.counts.suppliers}** suppliers\n• Finance: Sales **${fmtINR(acc.outgoingBills)}** · Bills **${fmtINR(acc.incomingBills)}** · Bank **${fmtINR(acc.bankBalance)}**\n• Assets: **${summary.counts.assets}** worth **${fmtINR(summary.financials.assetValue)}**\n\nTry asking: *"Pending bills"*, *"Active trips"*, *"Fleet summary"*, *"Overdue invoices"*, *"Drivers"*, or *"Bank balance"*.`,
+    actions: [
+      { label: 'Home', route: '/desk/setup/home' },
+      { label: 'Vehicles', route: '/desk/vehicle' },
+      { label: 'Purchase Invoices', route: '/desk/purchase-invoice' },
+      { label: 'Sales Invoices', route: '/desk/sales-invoice' },
+    ],
+  };
 }
 
 const methods = {
@@ -347,7 +529,68 @@ const methods = {
     ({ message: Object.keys(accountsDashboard.numberCards).map((k) => [k]) }),
   'frappe.desk.doctype.dashboard_chart.dashboard_chart.get': async (a) => {
     const cn = String(a.chart_name || '');
+    if (/category-wise asset value/i.test(cn)) {
+      const st = await getAssetStats();
+      const labels = Object.keys(st.byCategory);
+      return {
+        message: {
+          labels: labels.length ? labels : ['No Assets'],
+          datasets: [{ name: 'Asset Value', values: labels.length ? Object.values(st.byCategory) : [0] }],
+          type: 'donut',
+        },
+      };
+    }
+    if (/location-wise asset value/i.test(cn)) {
+      const st = await getAssetStats();
+      const labels = Object.keys(st.byLocation);
+      return {
+        message: {
+          labels: labels.length ? labels : ['No Assets'],
+          datasets: [{ name: 'Asset Value', values: labels.length ? Object.values(st.byLocation) : [0] }],
+          type: 'donut',
+        },
+      };
+    }
+    if (/asset value analytics/i.test(cn)) {
+      const st = await getAssetStats();
+      const labels = st.assets.map((x) => x.asset_name || x.name);
+      return {
+        message: {
+          labels: labels.length ? labels : ['No Assets'],
+          datasets: [{ name: 'Current Value (INR)', values: labels.length ? st.assets.map((x) => Number(x.value_after_depreciation ?? x.gross_purchase_amount ?? 0)) : [0] }],
+          type: 'bar',
+        },
+      };
+    }
     const acc = await getAccountsStats();
+    if (/profit and loss/i.test(cn)) {
+      const net = acc.outgoingBills - acc.incomingBills;
+      return {
+        message: {
+          labels: ['Income', 'Expenses', 'Net Profit'],
+          datasets: [{ name: 'Profit & Loss (INR)', values: [acc.outgoingBills, acc.incomingBills, net] }],
+          type: 'bar',
+        },
+      };
+    }
+    if (/accounts receivable/i.test(cn)) {
+      return {
+        message: {
+          labels: ['Outstanding', 'Collected'],
+          datasets: [{ name: 'Receivables (INR)', values: [acc.arOutstanding, acc.incomingPay] }],
+          type: 'donut',
+        },
+      };
+    }
+    if (/accounts payable/i.test(cn)) {
+      return {
+        message: {
+          labels: ['Outstanding', 'Paid'],
+          datasets: [{ name: 'Payables (INR)', values: [acc.apOutstanding, acc.outgoingPay] }],
+          type: 'donut',
+        },
+      };
+    }
     if (/outgoing bills/i.test(cn)) {
       return { message: { labels: acc.outgoingSeries.labels, datasets: [{ name: 'Outgoing Bills', values: acc.outgoingSeries.values }], type: 'bar' } };
     }
@@ -421,6 +664,69 @@ const methods = {
           report_summary: [
             { label: 'Total Assets', value: stats.totalAssets, datatype: 'Int' },
             { label: 'Total Value', value: stats.totalValue, datatype: 'Currency' },
+          ],
+        },
+      };
+    }
+    if (reportName === 'General Ledger') {
+      const [gl, si, pi, pe] = await Promise.all([
+        list('GL Entry'),
+        list('Sales Invoice'),
+        list('Purchase Invoice'),
+        list('Payment Entry'),
+      ]);
+      const rows = [];
+      for (const e of gl) {
+        rows.push({
+          posting_date: e.posting_date || '',
+          account: e.account || '-',
+          party: e.party || '',
+          voucher_type: e.voucher_type || 'GL Entry',
+          voucher_no: e.voucher_no || e.name,
+          debit: Number(e.debit || 0),
+          credit: Number(e.credit || 0),
+          remarks: e.remarks || '',
+        });
+      }
+      if (!rows.length) {
+        for (const s of si) {
+          rows.push({ posting_date: s.posting_date || '', account: 'Freight Revenue - DT', party: s.customer || '', voucher_type: 'Sales Invoice', voucher_no: s.name, debit: 0, credit: Number(s.grand_total || 0), remarks: s.status || '' });
+          rows.push({ posting_date: s.posting_date || '', account: 'Debtors - DT', party: s.customer || '', voucher_type: 'Sales Invoice', voucher_no: s.name, debit: Number(s.grand_total || 0), credit: 0, remarks: s.status || '' });
+        }
+        for (const p of pi) {
+          rows.push({ posting_date: p.posting_date || '', account: 'Fuel & Maintenance Expense - DT', party: p.supplier || '', voucher_type: 'Purchase Invoice', voucher_no: p.name, debit: Number(p.grand_total || 0), credit: 0, remarks: p.expense_category || p.status || '' });
+          rows.push({ posting_date: p.posting_date || '', account: 'Creditors - DT', party: p.supplier || '', voucher_type: 'Purchase Invoice', voucher_no: p.name, debit: 0, credit: Number(p.grand_total || 0), remarks: p.status || '' });
+        }
+        for (const pay of pe) {
+          const amt = Number(pay.base_received_amount || pay.base_paid_amount || 0);
+          const isRecv = pay.payment_type === 'Receive';
+          rows.push({ posting_date: pay.posting_date || '', account: 'HDFC Bank - DT', party: pay.party || '', voucher_type: 'Payment Entry', voucher_no: pay.name, debit: isRecv ? amt : 0, credit: isRecv ? 0 : amt, remarks: pay.mode_of_payment || '' });
+        }
+      }
+      rows.sort((x, y) => String(y.posting_date).localeCompare(String(x.posting_date)));
+      const totDebit = rows.reduce((s, r) => s + r.debit, 0);
+      const totCredit = rows.reduce((s, r) => s + r.credit, 0);
+      return {
+        message: {
+          result: rows,
+          columns: [
+            { fieldname: 'posting_date', label: 'Posting Date', fieldtype: 'Date', width: 110 },
+            { fieldname: 'account', label: 'Account', fieldtype: 'Data', width: 200 },
+            { fieldname: 'party', label: 'Party', fieldtype: 'Data', width: 160 },
+            { fieldname: 'voucher_type', label: 'Voucher Type', fieldtype: 'Data', width: 130 },
+            { fieldname: 'voucher_no', label: 'Voucher No', fieldtype: 'Dynamic Link', options: 'voucher_type', width: 160 },
+            { fieldname: 'debit', label: 'Debit (INR)', fieldtype: 'Currency', width: 120 },
+            { fieldname: 'credit', label: 'Credit (INR)', fieldtype: 'Currency', width: 120 },
+            { fieldname: 'remarks', label: 'Remarks', fieldtype: 'Data', width: 160 },
+          ],
+          chart: {
+            type: 'bar',
+            data: { labels: ['Total Debit', 'Total Credit'], datasets: [{ name: 'INR', values: [totDebit, totCredit] }] },
+          },
+          report_summary: [
+            { label: 'Total Debit', value: totDebit, datatype: 'Currency' },
+            { label: 'Total Credit', value: totCredit, datatype: 'Currency' },
+            { label: 'Entries', value: rows.length, datatype: 'Int' },
           ],
         },
       };
@@ -700,7 +1006,108 @@ frappe.pages["permission-manager"].on_page_load = function(wrapper) {
     + '</div></div>');
 };
 `;
-    const script = isHome ? homeScript : (isAssets ? assetsScript : (isPermMgr ? permScript : ''));
+    const isDashView = name === 'dashboard-view';
+    const dashViewScript = `
+frappe.provide("frappe.pages");
+frappe.pages["dashboard-view"] = frappe.pages["dashboard-view"] || {};
+frappe.pages["dashboard-view"].on_page_load = function(wrapper) {
+  var page = frappe.ui.make_app_page({ parent: wrapper, title: "Dashboard", single_column: true });
+  var $main = $(page.main);
+  var fmtINR = function(v) {
+    return "₹ " + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  };
+  var esc = function(s) { return frappe.utils.escape_html(String(s == null ? "" : s)); };
+  var currentName = function() {
+    var r = frappe.get_route() || [];
+    var idx = r.indexOf("dashboard-view");
+    if (idx !== -1 && r[idx + 1]) return decodeURIComponent(r[idx + 1]);
+    var p = window.location.pathname.split("/").filter(Boolean);
+    var pi = p.indexOf("dashboard-view");
+    return pi !== -1 && p[pi + 1] ? decodeURIComponent(p[pi + 1]) : "Accounts";
+  };
+  var renderBars = function(data) {
+    var labels = (data && data.labels) || [];
+    var vals = (data && data.datasets && data.datasets[0] && data.datasets[0].values) || [];
+    var max = Math.max.apply(null, vals.map(function(v) { return Math.abs(Number(v || 0)); }).concat([1]));
+    if (!labels.length) return '<div style="color:var(--text-muted);font-size:13px;padding:24px 0;text-align:center;">No data yet</div>';
+    return '<div style="display:flex;flex-direction:column;gap:8px;padding-top:6px;">' + labels.map(function(lbl, i) {
+      var val = Number(vals[i] || 0);
+      var pct = Math.max(2, Math.round((Math.abs(val) / max) * 100));
+      var col = val < 0 ? "#ef4444" : "#2563eb";
+      return '<div><div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px;"><span>' + esc(lbl) + '</span><b>' + esc(fmtINR(val)) + '</b></div>'
+        + '<div style="height:8px;border-radius:999px;background:var(--control-bg);overflow:hidden;"><div style="height:100%;width:' + pct + '%;background:' + col + ';border-radius:999px;"></div></div></div>';
+    }).join("") + '</div>';
+  };
+  var load = function() {
+    var dn = currentName();
+    page.set_title(dn + " Dashboard");
+    $main.html('<div style="padding:24px;color:var(--text-muted);">Loading ' + esc(dn) + ' dashboard…</div>');
+    frappe.call({
+      method: "frappe.desk.form.load.getdoc",
+      args: { doctype: "Dashboard", name: dn },
+      type: "GET",
+      callback: function(r) {
+        var doc = (r.docs && r.docs[0]) || (r.message && r.message.docs && r.message.docs[0]) || null;
+        if (!doc) {
+          $main.html('<div style="padding:24px;color:var(--text-muted);">Dashboard <b>' + esc(dn) + '</b> not found.</div>');
+          return;
+        }
+        var cards = doc.cards || [];
+        var charts = doc.charts || [];
+        var cardHtml = cards.map(function(c, idx) {
+          return '<div style="border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:16px 18px;">'
+            + '<div style="font-size:12px;color:var(--text-muted);margin-bottom:6px;">' + esc(c.card) + '</div>'
+            + '<div class="js-nc-' + idx + '" style="font-size:22px;font-weight:700;color:var(--text-color);">…</div></div>';
+        }).join("");
+        var chartHtml = charts.map(function(c, idx) {
+          var span = c.width === "Full" ? "grid-column:1 / -1;" : "";
+          return '<div style="' + span + 'border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);padding:16px 18px;">'
+            + '<div style="font-weight:600;font-size:14px;margin-bottom:10px;color:var(--text-color);">' + esc(c.chart) + '</div>'
+            + '<div class="js-ch-' + idx + '" style="min-height:110px;color:var(--text-muted);font-size:12px;">Loading chart…</div></div>';
+        }).join("");
+        var links = dn === "Asset"
+          ? [['Assets','/desk/asset'],['Asset Categories','/desk/asset-category'],['Asset Movements','/desk/asset-movement'],['Asset Repairs','/desk/asset-repair'],['Fixed Asset Register','/desk/query-report/Fixed%20Asset%20Register']]
+          : [['Sales Invoices','/desk/sales-invoice'],['Purchase Invoices','/desk/purchase-invoice'],['Payment Entries','/desk/payment-entry'],['Bank Accounts','/desk/bank-account'],['General Ledger','/desk/query-report/General%20Ledger']];
+        var linkHtml = links.map(function(l) {
+          return '<a href="' + l[1] + '" class="btn btn-default btn-sm" style="margin:0 8px 8px 0;">' + esc(l[0]) + ' &#8599;</a>';
+        }).join("");
+        $main.html('<div style="padding:18px 22px 40px;max-width:1180px;margin:0 auto;">'
+          + '<div style="margin-bottom:14px;">' + linkHtml + '</div>'
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:18px;">' + cardHtml + '</div>'
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;">' + chartHtml + '</div></div>');
+
+        cards.forEach(function(c, idx) {
+          frappe.call({
+            method: "frappe.desk.doctype.number_card.number_card.get_result",
+            args: { doc: JSON.stringify({ name: c.card, label: c.card, document_type: dn === "Asset" ? "Asset" : "" }) },
+            type: "GET",
+            callback: function(nr) {
+              var v = nr.message;
+              var isCount = /total assets|new assets/i.test(c.card);
+              $main.find(".js-nc-" + idx).text(isCount ? String(v == null ? 0 : v) : fmtINR(v));
+            }
+          });
+        });
+        charts.forEach(function(c, idx) {
+          frappe.call({
+            method: "frappe.desk.doctype.dashboard_chart.dashboard_chart.get",
+            args: { chart_name: c.chart },
+            type: "GET",
+            callback: function(cr) {
+              var $box = $main.find(".js-ch-" + idx).empty();
+              var data = cr.message || {};
+              $box.html(renderBars(data));
+            }
+          });
+        });
+      }
+    });
+  };
+  $(wrapper).on("show", load);
+  load();
+};
+`;
+    const script = isHome ? homeScript : (isAssets ? assetsScript : (isDashView ? dashViewScript : (isPermMgr ? permScript : '')));
     return {
       docs: [{
         doctype: 'Page',
@@ -729,6 +1136,55 @@ frappe.pages["permission-manager"].on_page_load = function(wrapper) {
   'frappe.desk.doctype.route_history.route_history.deferred_insert': () => ({ message: 'ok' }),
   'frappe.desk.like.toggle_like': async (a) =>
     ({ message: await toggleLike(a.doctype, a.name, a.add, 'Administrator') }),
+  'frappe.desk.doctype.kanban_board.kanban_board.get_kanban_boards': () => ({ message: [] }),
+  'frappe.desk.doctype.event.event.get_events': async (a) => {
+    const rows = await list('Event');
+    const start = a.start ? String(a.start).slice(0, 10) : '';
+    const end = a.end ? String(a.end).slice(0, 10) : '';
+    const filtered = rows.filter((ev) => {
+      if (ev.status === 'Cancelled') return false;
+      if (!start && !end) return true;
+      const evStart = String(ev.starts_on || '').slice(0, 10);
+      const evEnd = String(ev.ends_on || evStart).slice(0, 10);
+      if (!evStart) return false;
+      if (start && evEnd < start) return false;
+      if (end && evStart > end) return false;
+      return true;
+    }).map((ev) => ({
+      name: ev.name,
+      subject: ev.subject || ev.name,
+      starts_on: ev.starts_on || '',
+      ends_on: ev.ends_on || ev.starts_on || '',
+      all_day: Number(ev.all_day || 0),
+      status: ev.status || 'Open',
+      event_category: ev.event_category || 'Event',
+      event_type: ev.event_type || 'Private',
+      description: ev.description || '',
+      color: ev.color || null,
+    }));
+    return { message: filtered };
+  },
+  'frappe.flow.chat': async (a) => ({ message: await handleFlowChat(a.message || a.prompt || a.query || '') }),
+  'frappe.desk.doctype.tag.tag.get_tags': async () => ({ message: (await list('Tag')).map((t) => t.name) }),
+  'frappe.desk.doctype.tag.tag.get_tag_colors': () => ({ message: {} }),
+  'frappe.desk.doctype.tag.tag.get_tags_list_for_awesomebar': async () => ({ message: (await list('Tag')).map((t) => t.name) }),
+  'frappe.desk.doctype.tag.tag.get_documents_for_tag': () => ({ message: [] }),
+  'frappe.desk.doctype.tag.tag.add_tags': async (a) => {
+    const names = parse(a.docs, []);
+    const tag = String(a.tags || '').trim();
+    if (tag) {
+      try { await save({ doctype: 'Tag', __islocal: 1, name: tag, description: '' }); } catch {}
+    }
+    return { message: names };
+  },
+  'frappe.desk.doctype.tag.tag.add_tag': async (a) => {
+    const tag = String(a.tag || '').trim();
+    if (tag) {
+      try { await save({ doctype: 'Tag', __islocal: 1, name: tag, description: '' }); } catch {}
+    }
+    return { message: tag };
+  },
+  'frappe.desk.doctype.tag.tag.remove_tag': () => ({ message: 'ok' }),
   'frappe.core.api.file.get_max_file_size': () => ({ message: 26214400 }),
   'frappe.integrations.doctype.google_settings.google_settings.get_file_picker_settings': () => ({ message: {} }),
   'frappe.sessions.clear': () => ({ message: 'Cache cleared' }),
@@ -881,6 +1337,10 @@ app.post(['/login', '/api/method/login'], login);
 app.get('/', (req, res) => {
   if (!loggedIn(req)) return res.redirect('/login');
   return res.redirect('/desk/setup/home');
+});
+app.get('/banking', (req, res) => {
+  if (!loggedIn(req)) return res.redirect('/login');
+  return res.redirect('/desk/bank-account');
 });
 app.get('/desk{/*path}', async (req, res) => {
   if (!loggedIn(req)) return res.redirect('/login');
