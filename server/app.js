@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { db, init } from './db.js';
+import { cacheFlush, getCacheStatus } from './cache.js';
 import { login, loggedIn } from './auth.js';
 import {
   docinfo,
@@ -186,9 +187,20 @@ const methods = {
   // DocType meta & CRUD
   'frappe.desk.form.load.getdoctype': (a) => (known(a.doctype), meta[a.doctype]),
   'frappe.desk.form.load.getdoc': async (a) =>
-    a.name === 'new'
+    !a.name || a.name === 'new' || String(a.name).startsWith('new-')
       ? { message: [] }
       : { docs: [await get(a.doctype, a.name)], docinfo: { ...docinfo, doctype: a.doctype, name: a.name } },
+  'frappe.client.get': async (a) => {
+    let name = a.name;
+    if (!name && a.filters) {
+      const f = parse(a.filters, {});
+      name = typeof f === 'string' ? f : f?.name;
+    }
+    if (!name || name === 'new' || String(name).startsWith('new-')) {
+      return { message: null };
+    }
+    return { message: await get(a.doctype, name) };
+  },
   'frappe.desk.form.save.savedocs': async (a) => {
     const input = parse(a.doc);
     const doc = await save(input);
@@ -817,6 +829,17 @@ frappe.pages["permission-manager"].on_page_load = function(wrapper) {
     return { message: 'ok' };
   },
 
+  'frappe.desk.search.get_link_title': async (a) => {
+    try {
+      const doc = await get(a.doctype, a.docname);
+      const dt = meta[a.doctype]?.docs?.[0];
+      const titleField = dt?.title_field;
+      const title = (titleField && doc[titleField]) || doc.full_name || doc.asset_name || doc.customer_name || doc.supplier_name || doc.company_name || a.docname;
+      return { message: String(title || a.docname) };
+    } catch {
+      return { message: a.docname || '' };
+    }
+  },
   // Link search & misc Desk endpoints
   'frappe.desk.search.search_link': async (a) => {
     if (a.doctype === 'Asset') {
@@ -949,6 +972,17 @@ app.post('/api/method/upload_file', express.raw({ type: 'multipart/form-data', l
     });
   }
   return res.status(400).json({ exc_type: 'ValidationError', _server_messages: JSON.stringify([JSON.stringify({ message: 'No file received' })]) });
+});
+
+app.get('/api/cache/status', async (req, res) => {
+  if (!loggedIn(req)) return res.status(403).json({ exc_type: 'PermissionError', session_expired: 1 });
+  res.json(await getCacheStatus());
+});
+
+app.post('/api/cache/flush', async (req, res) => {
+  if (!loggedIn(req)) return res.status(403).json({ exc_type: 'PermissionError', session_expired: 1 });
+  const cleared = await cacheFlush();
+  res.json({ ok: true, cleared });
 });
 
 app.get('/files/:fileKey', async (req, res) => {

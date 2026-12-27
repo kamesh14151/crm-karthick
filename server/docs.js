@@ -1,6 +1,7 @@
 // Stores records in Postgres and applies the rules ERPNext's form definitions declare.
 import { readFileSync } from 'node:fs';
 import { db } from './db.js';
+import { cacheGet, cacheSet, cacheInvalidate, getCacheStatus } from './cache.js';
 
 const read = (f) => JSON.parse(readFileSync(new URL(`../fixtures/${f}`, import.meta.url)));
 export const docinfo = read('docinfo.json');
@@ -10,6 +11,7 @@ const dashboardMetas = read('dashboard_metas.json');
 const homeCards = read('home_cards.json');
 const setupPack = read('setup_pack.json');
 const transportHpPack = read('transport_hp_pack.json');
+const remainingPack = read('remaining_pack.json');
 
 export const meta = {
   Vehicle: read('Vehicle.json'),
@@ -37,6 +39,7 @@ export const meta = {
   ...setupPack,
   ...dashboardMetas,
   ...transportHpPack,
+  ...remainingPack,
 };
 
 const SEED_MODES_OF_PAYMENT = [
@@ -433,6 +436,8 @@ export async function getAssetsWorkspaceData() {
 }
 
 export async function getFullHomeSummary() {
+  const cached = await cacheGet('home:summary');
+  if (cached) return cached;
   await ensureDefaultCompany();
   const { rows } = await db.query('SELECT doctype, name, data FROM docs');
   const byType = (dt) => rows.filter((r) => r.doctype === dt).map((r) => r.data);
@@ -451,7 +456,7 @@ export async function getFullHomeSummary() {
 
   const sum = (arr, k) => arr.reduce((a, x) => a + Number(x[k] || 0), 0);
 
-  return {
+  const summary = {
     greetingName: userDoc.first_name || 'Administrator',
     counts: {
       vehicles: vehicles.length,
@@ -498,6 +503,8 @@ export async function getFullHomeSummary() {
       { id: 'settings', label: 'Global Defaults', sub: 'Confirm currency, country and distance unit', cta: 'Open Defaults', route: '/desk/global-defaults', done: rows.some((r) => r.doctype === 'Global Defaults') },
     ],
   };
+  await cacheSet('home:summary', summary, 60);
+  return summary;
 }
 
 export async function getHomeWorkspaceData() {
@@ -584,6 +591,7 @@ export async function getSystemHealthReport() {
   const totalDocs = rows.reduce((s, r) => s + r.cnt, 0);
   const byDt = Object.fromEntries(rows.map((r) => [r.doctype, r.cnt]));
   const mem = process.memoryUsage();
+  const cacheInfo = await getCacheStatus();
   const stamp = now();
   return {
     doctype: 'System Health Report',
@@ -600,7 +608,7 @@ export async function getSystemHealthReport() {
     memory_rss_mb: Number((mem.rss / 1048576).toFixed(1)),
     heap_used_mb: Number((mem.heapUsed / 1048576).toFixed(1)),
     server_time: new Date().toISOString(),
-    db_status: 'Connected (Neon PostgreSQL)',
+    db_status: `Connected (Neon PostgreSQL) | Cache: ${cacheInfo.mode}${cacheInfo.latencyMs !== null ? ` (${cacheInfo.latencyMs}ms)` : ''}`,
     db_latency_ms: latency,
     total_documents: totalDocs,
     active_users: Math.max(1, byDt.User || 0),
@@ -609,21 +617,34 @@ export async function getSystemHealthReport() {
   };
 }
 
+const SEED_ACCOUNTS = [
+  { account_name: 'Freight Revenue - DT', company: 'Demo Transport', root_type: 'Income', is_group: 0 },
+  { account_name: 'Fuel Expense - DT', company: 'Demo Transport', root_type: 'Expense', is_group: 0 },
+  { account_name: 'Maintenance Expense - DT', company: 'Demo Transport', root_type: 'Expense', is_group: 0 },
+  { account_name: 'HDFC Bank - DT', company: 'Demo Transport', root_type: 'Asset', is_group: 0 },
+  { account_name: 'Debtors - DT', company: 'Demo Transport', root_type: 'Asset', is_group: 0 },
+  { account_name: 'Creditors - DT', company: 'Demo Transport', root_type: 'Liability', is_group: 0 },
+];
+
 const ALL_REF_SEEDS = [
   'Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation',
   'Letter Head', 'Telephony Call Type', 'Mode of Payment', 'Fiscal Year',
-  'Asset Category', 'Location', 'Territory', 'Customer Group', 'Item', 'Warehouse', 'Language',
+  'Asset Category', 'Location', 'Territory', 'Customer Group', 'Item', 'Warehouse', 'Language', 'Account',
 ];
 
 const ALL_DYNAMIC_LINKS = [
   'Company', 'Vehicle', 'Driver', 'Asset', 'Country', 'Currency', 'UOM', 'Role', 'User',
   'Customer', 'Supplier', 'Address', 'Delivery Note', 'Branch', 'Department', 'Designation',
-  'Letter Head', 'Print Format', 'Email Template', 'Code List', 'Telephony Call Type',
+  'Letter Head', 'Print Format', 'Email Template', 'Email Domain', 'Code List', 'Telephony Call Type',
   'Mode of Payment', 'Fiscal Year', 'Asset Category', 'Location', 'Territory',
-  'Customer Group', 'Item', 'Warehouse', 'Bank Account', 'Contact', 'Employee', 'Language', 'Module Def', 'DocType',
+  'Customer Group', 'Supplier Group', 'Price List', 'Cost Center', 'Item Group', 'Brand',
+  'Item', 'Warehouse', 'Bank Account', 'Contact', 'Employee', 'Language',
+  'Module Def', 'DocType', 'Account', 'GL Entry',
 ];
 
 export async function getAccountsStats() {
+  const cached = await cacheGet('accounts:stats');
+  if (cached) return cached;
   const { rows } = await db.query("SELECT doctype, data FROM docs");
   const by = (dt) => rows.filter((r) => r.doctype === dt).map((r) => r.data);
   const si = by('Sales Invoice');
@@ -653,7 +674,7 @@ export async function getAccountsStats() {
     return keys.length ? { labels: keys, values: keys.map((k) => out[k]) } : { labels: ['2026-10', '2026-11', '2026-12'], values: [0, 0, 0] };
   };
 
-  return {
+  const result = {
     outgoingBills,
     incomingBills,
     incomingPay,
@@ -675,6 +696,8 @@ export async function getAccountsStats() {
     outgoingSeries: monthly(si.filter((x) => x.status !== 'Cancelled'), 'grand_total'),
     incomingSeries: monthly(pi.filter((x) => x.status !== 'Cancelled'), 'grand_total'),
   };
+  await cacheSet('accounts:stats', result, 60);
+  return result;
 }
 
 export async function ensureReferenceSeeds(doctype) {
@@ -697,6 +720,7 @@ export async function ensureReferenceSeeds(doctype) {
     Item: [SEED_ITEMS, 'item_code'],
     Warehouse: [SEED_WAREHOUSES, 'warehouse_name'],
     Language: [Object.entries(languageNames).map(([code, nm]) => ({ language_code: code, language_name: nm, enabled: 1 })), 'language_code'],
+    Account: [SEED_ACCOUNTS, 'account_name'],
   };
   if (!seedMap[doctype]) return;
   const [rows, key] = seedMap[doctype];
@@ -979,6 +1003,7 @@ export async function save(input) {
       ? new Problem('This record changed after you opened it. Refresh and try again.', 417, 'TimestampMismatchError')
       : new Problem(`${dt.name} ${name} already exists`, 409, 'DuplicateEntryError');
   }
+  await cacheInvalidate(['home:', 'accounts:', 'assets:', `list:${dt.name}`]);
   return doc;
 }
 
@@ -993,6 +1018,7 @@ export async function toggleLike(doctype, name, add, user = 'Administrator') {
   else set.delete(user);
   doc._liked_by = JSON.stringify([...set]);
   await db.query('UPDATE docs SET data=$3 WHERE doctype=$1 AND name=$2', [doctype, name, doc]);
+  await cacheInvalidate([`list:${doctype}`]);
   return [...set];
 }
 
@@ -1002,6 +1028,7 @@ export const remove = async (doctype, names) => {
     throw new Problem('Administrator cannot be deleted');
   }
   await db.query('DELETE FROM docs WHERE doctype=$1 AND name = ANY($2)', [doctype, names]);
+  await cacheInvalidate(['home:', 'accounts:', 'assets:', `list:${doctype}`]);
 };
 
 const column = (s) => String(s).replace(/`/g, '').split('.').pop().split(' ')[0];
