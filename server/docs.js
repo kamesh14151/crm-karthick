@@ -7,7 +7,9 @@ export const docinfo = read('docinfo.json');
 const dashboardBundle = read('accounts_dashboard.json');
 const assetsDashboardBundle = read('assets_dashboard.json');
 const dashboardMetas = read('dashboard_metas.json');
+const homeCards = read('home_cards.json');
 const setupPack = read('setup_pack.json');
+const transportHpPack = read('transport_hp_pack.json');
 
 export const meta = {
   Vehicle: read('Vehicle.json'),
@@ -34,7 +36,60 @@ export const meta = {
   User: read('User.json'),
   ...setupPack,
   ...dashboardMetas,
+  ...transportHpPack,
 };
+
+const SEED_MODES_OF_PAYMENT = [
+  { mode_of_payment: 'Cash', type: 'Cash', enabled: 1 },
+  { mode_of_payment: 'Bank Transfer', type: 'Bank', enabled: 1 },
+  { mode_of_payment: 'UPI', type: 'Bank', enabled: 1 },
+  { mode_of_payment: 'Cheque', type: 'Bank', enabled: 1 },
+  { mode_of_payment: 'FASTag', type: 'General', enabled: 1 },
+];
+const SEED_FISCAL_YEARS = [
+  { year: '2025-2026', year_start_date: '2025-04-01', year_end_date: '2026-03-31', disabled: 0 },
+  { year: '2026-2027', year_start_date: '2026-04-01', year_end_date: '2027-03-31', disabled: 0 },
+];
+const SEED_ASSET_CATEGORIES = [
+  { asset_category_name: 'Heavy Trucks', depreciation_method: 'Straight Line', useful_life_months: 96, enable_cwip_accounting: 0 },
+  { asset_category_name: 'Light Commercial Vehicles', depreciation_method: 'Straight Line', useful_life_months: 72, enable_cwip_accounting: 0 },
+  { asset_category_name: 'Trailers & Containers', depreciation_method: 'Written Down Value', useful_life_months: 120, enable_cwip_accounting: 0 },
+  { asset_category_name: 'Depot Equipment', depreciation_method: 'Straight Line', useful_life_months: 60, enable_cwip_accounting: 0 },
+  { asset_category_name: 'IT & GPS Hardware', depreciation_method: 'Straight Line', useful_life_months: 36, enable_cwip_accounting: 0 },
+];
+const SEED_LOCATIONS = [
+  { location_name: 'All Locations', is_group: 1, parent_location: '', area: 'India' },
+  { location_name: 'Chennai Depot', is_group: 0, parent_location: 'All Locations', area: 'Tamil Nadu' },
+  { location_name: 'Bengaluru Hub', is_group: 0, parent_location: 'All Locations', area: 'Karnataka' },
+  { location_name: 'Pune Hub', is_group: 0, parent_location: 'All Locations', area: 'Maharashtra' },
+  { location_name: 'Hyderabad Hub', is_group: 0, parent_location: 'All Locations', area: 'Telangana' },
+  { location_name: 'Mumbai Yard', is_group: 0, parent_location: 'All Locations', area: 'Maharashtra' },
+];
+const SEED_TERRITORIES = [
+  { territory_name: 'All Territories', is_group: 1, parent_territory: '' },
+  { territory_name: 'South India', is_group: 0, parent_territory: 'All Territories' },
+  { territory_name: 'West India', is_group: 0, parent_territory: 'All Territories' },
+  { territory_name: 'North India', is_group: 0, parent_territory: 'All Territories' },
+];
+const SEED_CUSTOMER_GROUPS = [
+  { customer_group_name: 'All Customer Groups', is_group: 1, parent_customer_group: '' },
+  { customer_group_name: 'Industrial & Steel', is_group: 0, parent_customer_group: 'All Customer Groups' },
+  { customer_group_name: 'Pharma & Cold Chain', is_group: 0, parent_customer_group: 'All Customer Groups' },
+  { customer_group_name: 'FMCG & Agro', is_group: 0, parent_customer_group: 'All Customer Groups' },
+  { customer_group_name: 'Automotive', is_group: 0, parent_customer_group: 'All Customer Groups' },
+];
+const SEED_ITEMS = [
+  { item_code: 'DIESEL', item_name: 'Diesel Fuel', item_group: 'Fuel', stock_uom: 'Litre', standard_rate: 94.2, is_stock_item: 1, description: 'Commercial HSD diesel' },
+  { item_code: 'TYRE-295', item_name: 'Radial Truck Tyre 295/80R22.5', item_group: 'Tyres', stock_uom: 'Unit', standard_rate: 21500, is_stock_item: 1, description: 'Heavy duty highway radial tyre' },
+  { item_code: 'ENG-OIL-15W40', item_name: 'Engine Oil 15W-40', item_group: 'Lubricants', stock_uom: 'Litre', standard_rate: 380, is_stock_item: 1, description: 'Heavy diesel engine oil' },
+  { item_code: 'BRAKE-PAD-HD', item_name: 'Heavy Duty Brake Pad Set', item_group: 'Spare Parts', stock_uom: 'Unit', standard_rate: 4850, is_stock_item: 1, description: 'Axle brake pad kit' },
+  { item_code: 'FREIGHT-FTL', item_name: 'FTL Freight Haulage Service', item_group: 'Services', stock_uom: 'Km', standard_rate: 95, is_stock_item: 0, description: 'Full truckload transport service' },
+];
+const SEED_WAREHOUSES = [
+  { warehouse_name: 'Chennai Fuel & Spares', company: 'Demo Transport', warehouse_type: 'Depot Store', city: 'Chennai', disabled: 0 },
+  { warehouse_name: 'Bengaluru Maintenance Store', company: 'Demo Transport', warehouse_type: 'Spare Parts', city: 'Bengaluru', disabled: 0 },
+  { warehouse_name: 'Pune Fuel Yard', company: 'Demo Transport', warehouse_type: 'Fuel Yard', city: 'Pune', disabled: 0 },
+];
 
 const SEED_BRANCHES = [
   { branch: 'Chennai Depot' },
@@ -102,7 +157,7 @@ const SEED_ROLES = [
 
 export const accountsDashboard = {
   dashboards: { ...dashboardBundle.dashboards, ...assetsDashboardBundle.dashboards },
-  numberCards: { ...dashboardBundle.numberCards, ...assetsDashboardBundle.numberCards },
+  numberCards: { ...dashboardBundle.numberCards, ...assetsDashboardBundle.numberCards, ...homeCards },
   dashboardCharts: { ...dashboardBundle.dashboardCharts, ...assetsDashboardBundle.dashboardCharts },
 };
 
@@ -220,7 +275,7 @@ function clean(field, value) {
     throw new Problem(`${label} has an invalid value`);
   }
   if (field.fieldtype === 'Date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Problem(`${label} is not a date`);
-  if (field.fieldtype === 'Link' && ['Company', 'Vehicle', 'Driver', 'Asset', 'Customer', 'Supplier', 'Address', 'Delivery Note', 'Role', 'User', 'Branch', 'Department', 'Designation', 'Letter Head', 'Print Format', 'Email Template', 'Code List', 'Telephony Call Type'].includes(field.options)) {
+  if (field.fieldtype === 'Link' && ALL_DYNAMIC_LINKS.includes(field.options)) {
     return String(value);
   }
   if (field.fieldtype === 'Link' && links[field.options] && !links[field.options].includes(value)) {
@@ -451,9 +506,20 @@ export async function getHomeWorkspaceData() {
   const counts = Object.fromEntries(rows.map((r) => [r.doctype, r.cnt]));
   const userCount = Math.max(1, counts.User || 0);
   return {
-    charts: { items: [] },
+    charts: {
+      items: [
+        { chart_name: 'Profit and Loss', label: 'Profit and Loss' },
+        { chart_name: 'Bank Balance', label: 'Bank Balance' },
+      ],
+    },
     shortcuts: {
       items: [
+        { label: 'New Vehicle', link_to: 'Vehicle', type: 'DocType', doc_view: 'New', color: 'Blue' },
+        { label: 'New Driver', link_to: 'Driver', type: 'DocType', doc_view: 'New', color: 'Green' },
+        { label: 'New Delivery Trip', link_to: 'Delivery Trip', type: 'DocType', doc_view: 'New', color: 'Orange' },
+        { label: 'New Shipment', link_to: 'Shipment', type: 'DocType', doc_view: 'New', color: 'Blue' },
+        { label: 'New Delivery Note', link_to: 'Delivery Note', type: 'DocType', doc_view: 'New', color: 'Green' },
+        { label: 'New Customer', link_to: 'Customer', type: 'DocType', doc_view: 'New', color: 'Grey' },
         { label: 'Vehicle', link_to: 'Vehicle', type: 'DocType', color: 'Blue', stats_filter: '[]', count: counts.Vehicle || 0 },
         { label: 'Driver', link_to: 'Driver', type: 'DocType', color: 'Green', stats_filter: '[]', count: counts.Driver || 0 },
         { label: 'Delivery Trip', link_to: 'Delivery Trip', type: 'DocType', color: 'Orange', stats_filter: '[]', count: counts['Delivery Trip'] || 0 },
@@ -497,8 +563,15 @@ export async function getHomeWorkspaceData() {
       ],
     },
     onboardings: { items: [] },
-    quick_lists: { items: [] },
-    number_cards: { items: [] },
+    quick_lists: {
+      items: [
+        { label: 'Overdue Sales Invoices', document_type: 'Sales Invoice', quick_list_filter: '[["Sales Invoice","status","in",["Unpaid","Partly Paid","Overdue"]]]' },
+        { label: 'Open ToDos', document_type: 'ToDo', quick_list_filter: '[["ToDo","status","=","Open"]]' },
+      ],
+    },
+    number_cards: {
+      items: Object.keys(homeCards).map((name) => ({ number_card_name: name, label: name })),
+    },
     custom_blocks: { items: [] },
   };
 }
@@ -536,6 +609,74 @@ export async function getSystemHealthReport() {
   };
 }
 
+const ALL_REF_SEEDS = [
+  'Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation',
+  'Letter Head', 'Telephony Call Type', 'Mode of Payment', 'Fiscal Year',
+  'Asset Category', 'Location', 'Territory', 'Customer Group', 'Item', 'Warehouse', 'Language',
+];
+
+const ALL_DYNAMIC_LINKS = [
+  'Company', 'Vehicle', 'Driver', 'Asset', 'Country', 'Currency', 'UOM', 'Role', 'User',
+  'Customer', 'Supplier', 'Address', 'Delivery Note', 'Branch', 'Department', 'Designation',
+  'Letter Head', 'Print Format', 'Email Template', 'Code List', 'Telephony Call Type',
+  'Mode of Payment', 'Fiscal Year', 'Asset Category', 'Location', 'Territory',
+  'Customer Group', 'Item', 'Warehouse', 'Bank Account', 'Contact', 'Employee', 'Language', 'Module Def', 'DocType',
+];
+
+export async function getAccountsStats() {
+  const { rows } = await db.query("SELECT doctype, data FROM docs");
+  const by = (dt) => rows.filter((r) => r.doctype === dt).map((r) => r.data);
+  const si = by('Sales Invoice');
+  const pi = by('Purchase Invoice');
+  const pe = by('Payment Entry');
+  const so = by('Sales Order');
+  const po = by('Purchase Order');
+  const bins = by('Bin');
+  const banks = by('Bank Account');
+  const sum = (arr, k) => arr.reduce((a, x) => a + Number(x[k] || 0), 0);
+
+  const outgoingBills = sum(si.filter((x) => x.status !== 'Cancelled'), 'grand_total');
+  const incomingBills = sum(pi.filter((x) => x.status !== 'Cancelled'), 'grand_total');
+  const incomingPay = sum(pe.filter((x) => x.payment_type === 'Receive' && x.status !== 'Cancelled'), 'base_received_amount');
+  const outgoingPay = sum(pe.filter((x) => x.payment_type === 'Pay' && x.status !== 'Cancelled'), 'base_paid_amount');
+  const arOutstanding = sum(si.filter((x) => x.status !== 'Cancelled'), 'outstanding_amount');
+  const apOutstanding = sum(pi.filter((x) => x.status !== 'Cancelled'), 'outstanding_amount');
+  const bankBase = sum(banks, 'opening_balance');
+
+  const monthly = (docs, field) => {
+    const out = {};
+    for (const d of docs) {
+      const m = String(d.posting_date || '').slice(0, 7) || '2026-12';
+      out[m] = (out[m] || 0) + Number(d[field] || 0);
+    }
+    const keys = Object.keys(out).sort();
+    return keys.length ? { labels: keys, values: keys.map((k) => out[k]) } : { labels: ['2026-10', '2026-11', '2026-12'], values: [0, 0, 0] };
+  };
+
+  return {
+    outgoingBills,
+    incomingBills,
+    incomingPay,
+    outgoingPay,
+    arOutstanding,
+    apOutstanding,
+    ordersToDeliver: so.filter((x) => ['To Deliver and Bill', 'To Deliver'].includes(x.status)).length,
+    ordersToBill: so.filter((x) => ['To Deliver and Bill', 'To Bill'].includes(x.status)).length,
+    purchasesToReceive: po.filter((x) => ['To Receive and Bill', 'To Receive'].includes(x.status)).length,
+    purchasesToBill: po.filter((x) => ['To Receive and Bill', 'To Bill'].includes(x.status)).length,
+    customers: by('Customer').length,
+    suppliers: by('Supplier').length,
+    items: by('Item').length,
+    stockValue: sum(bins, 'stock_value'),
+    users: Math.max(1, by('User').length),
+    errorLogs: by('Error Log').length,
+    failedJobs: by('Scheduled Job Log').filter((x) => x.status === 'Failed').length,
+    bankBalance: bankBase + incomingPay - outgoingPay,
+    outgoingSeries: monthly(si.filter((x) => x.status !== 'Cancelled'), 'grand_total'),
+    incomingSeries: monthly(pi.filter((x) => x.status !== 'Cancelled'), 'grand_total'),
+  };
+}
+
 export async function ensureReferenceSeeds(doctype) {
   const seedMap = {
     Country: [SEED_COUNTRIES, 'country_name'],
@@ -547,6 +688,15 @@ export async function ensureReferenceSeeds(doctype) {
     Designation: [SEED_DESIGNATIONS, 'designation_name'],
     'Letter Head': [SEED_LETTER_HEADS, 'letter_head_name'],
     'Telephony Call Type': [SEED_CALL_TYPES, 'name1'],
+    'Mode of Payment': [SEED_MODES_OF_PAYMENT, 'mode_of_payment'],
+    'Fiscal Year': [SEED_FISCAL_YEARS, 'year'],
+    'Asset Category': [SEED_ASSET_CATEGORIES, 'asset_category_name'],
+    Location: [SEED_LOCATIONS, 'location_name'],
+    Territory: [SEED_TERRITORIES, 'territory_name'],
+    'Customer Group': [SEED_CUSTOMER_GROUPS, 'customer_group_name'],
+    Item: [SEED_ITEMS, 'item_code'],
+    Warehouse: [SEED_WAREHOUSES, 'warehouse_name'],
+    Language: [Object.entries(languageNames).map(([code, nm]) => ({ language_code: code, language_name: nm, enabled: 1 })), 'language_code'],
   };
   if (!seedMap[doctype]) return;
   const [rows, key] = seedMap[doctype];
@@ -563,11 +713,18 @@ export async function ensureReferenceSeeds(doctype) {
 }
 
 export async function getDynamicLinks(doctype) {
-  if (['Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation', 'Letter Head', 'Telephony Call Type'].includes(doctype)) {
+  if (ALL_REF_SEEDS.includes(doctype)) {
     await ensureReferenceSeeds(doctype);
   }
   if (doctype === 'Company') await ensureDefaultCompany();
-  if (['Company', 'Vehicle', 'Driver', 'Asset', 'Country', 'Currency', 'UOM', 'Role', 'User', 'Customer', 'Supplier', 'Address', 'Delivery Note', 'Branch', 'Department', 'Designation', 'Letter Head', 'Print Format', 'Email Template', 'Code List', 'Telephony Call Type'].includes(doctype)) {
+  if (doctype === 'DocType') {
+    const names = Object.keys(meta).sort();
+    return names;
+  }
+  if (doctype === 'Module Def') {
+    return [...new Set(Object.values(meta).map((m) => m.docs?.[0]?.module).filter(Boolean))].sort();
+  }
+  if (ALL_DYNAMIC_LINKS.includes(doctype)) {
     const { rows } = await db.query('SELECT name FROM docs WHERE doctype=$1 ORDER BY name ASC', [doctype]);
     if (doctype === 'User' && !rows.some((r) => r.name === 'Administrator')) return ['Administrator', ...rows.map((r) => r.name)];
     if (doctype === 'Print Format' && rows.length === 0) return ['Standard'];
@@ -660,7 +817,7 @@ export async function get(doctype, name) {
     return { doctype: 'Language', name: code, language_code: code, language_name: languageNames[code] || code };
   }
 
-  if (['Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation', 'Letter Head', 'Telephony Call Type'].includes(doctype)) {
+  if (ALL_REF_SEEDS.includes(doctype)) {
     await ensureReferenceSeeds(doctype);
   }
   const dt = known(doctype);
@@ -750,11 +907,34 @@ export async function save(input) {
     }
   }
   if (isNew && dt.name === 'Report') name = String(data.report_name || '').trim();
-  // Generic fallback naming for any ported Setup DocType
+  // Auto-calculate totals for Sales Invoice & Purchase Invoice
+  if (dt.name === 'Sales Invoice' || dt.name === 'Purchase Invoice') {
+    const net = Number(data.base_net_total || 0);
+    const rate = data.tax_rate !== null && data.tax_rate !== undefined ? Number(data.tax_rate) : 18;
+    const tax = Number(((net * rate) / 100).toFixed(2));
+    const grand = Number((net + tax).toFixed(2));
+    const paid = Number(data.paid_amount || 0);
+    data.total_taxes_and_charges = tax;
+    data.grand_total = grand;
+    data.outstanding_amount = Math.max(0, Number((grand - paid).toFixed(2)));
+    if (data.status !== 'Draft' && data.status !== 'Cancelled') {
+      data.status = paid >= grand && grand > 0 ? 'Paid' : (paid > 0 ? 'Partly Paid' : 'Unpaid');
+    }
+  }
+  // Generic fallback naming for any ported Setup / HP DocType (supports .YYYY.- and .#####)
   if (isNew && !name) {
     if (typeof dt.autoname === 'string' && dt.autoname.startsWith('field:')) {
       const fn = dt.autoname.slice(6);
       name = String(data[fn] || input[fn] || '').trim();
+    } else if (typeof dt.autoname === 'string' && dt.autoname.includes('.YYYY.-')) {
+      const prefix = `${dt.autoname.split('.')[0]}-${now().slice(0, 4)}-`;
+      const { rows } = await db.query('SELECT COUNT(*)::int AS cnt FROM docs WHERE doctype=$1', [dt.name]);
+      let seq = rows[0].cnt + 1;
+      name = `${prefix}${String(seq).padStart(5, '0')}`;
+      while ((await db.query('SELECT 1 FROM docs WHERE doctype=$1 AND name=$2', [dt.name, name])).rowCount) {
+        seq += 1;
+        name = `${prefix}${String(seq).padStart(5, '0')}`;
+      }
     } else if (typeof dt.autoname === 'string' && dt.autoname.includes('.#####')) {
       const prefix = dt.autoname.split('.')[0];
       const { rows } = await db.query('SELECT COUNT(*)::int AS cnt FROM docs WHERE doctype=$1', [dt.name]);
@@ -847,7 +1027,7 @@ function matches(doc, [field, op, value]) {
 // Fleet-sized tables: filtering in memory keeps user input out of SQL.
 export async function list(doctype, { filters = [], orderBy = 'modified desc' } = {}) {
   if (doctype === 'Company') await ensureDefaultCompany();
-  if (['Country', 'Currency', 'UOM', 'Role', 'Branch', 'Department', 'Designation', 'Letter Head', 'Telephony Call Type'].includes(doctype)) {
+  if (ALL_REF_SEEDS.includes(doctype)) {
     await ensureReferenceSeeds(doctype);
   }
   known(doctype);

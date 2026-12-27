@@ -18,6 +18,7 @@ import {
   getAssetStats,
   getAssetsWorkspaceData,
   getFullHomeSummary,
+  getAccountsStats,
   getSystemSettings,
   getHomeWorkspaceData,
   getUserDoc,
@@ -124,54 +125,31 @@ async function renderDesk() {
       const homeWs = boot.workspaces.pages.find((p) => p.name === 'Home');
       if (homeWs) {
         homeWs.content = JSON.stringify([
-          { id: 'h_hdr1', type: 'header', data: { text: '<span class="h4"><b>Transport Operations</b></span>', col: 12 } },
-          { id: 'h_sc1', type: 'shortcut', data: { shortcut_name: 'Vehicle', col: 3 } },
-          { id: 'h_sc2', type: 'shortcut', data: { shortcut_name: 'Driver', col: 3 } },
-          { id: 'h_sc3', type: 'shortcut', data: { shortcut_name: 'Delivery Trip', col: 3 } },
-          { id: 'h_sc4', type: 'shortcut', data: { shortcut_name: 'Shipment', col: 3 } },
-          { id: 'h_sc5', type: 'shortcut', data: { shortcut_name: 'Delivery Note', col: 3 } },
-          { id: 'h_sc6', type: 'shortcut', data: { shortcut_name: 'Customer', col: 3 } },
-          { id: 'h_sc7', type: 'shortcut', data: { shortcut_name: 'Supplier', col: 3 } },
-          { id: 'h_sc8', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
-          { id: 'h_hdr2', type: 'header', data: { text: '<span class="h4"><b>Masters &amp; Settings</b></span>', col: 12 } },
-          { id: 'h_cd1', type: 'card', data: { card_name: 'Fleet & Dispatch', col: 4 } },
-          { id: 'h_cd2', type: 'card', data: { card_name: 'Parties & Assets', col: 4 } },
-          { id: 'h_cd3', type: 'card', data: { card_name: 'Setup & Settings', col: 4 } },
-        ]);
-      }
-      const assetsWs = boot.workspaces.pages.find((p) => p.name === 'Assets');
-      if (assetsWs) {
-        assetsWs.content = JSON.stringify([
-          { id: 'a_hdr1', type: 'header', data: { text: '<span class="h4"><b>Assets</b></span>', col: 12 } },
-          { id: 'a_sc1', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
-          { id: 'a_sc2', type: 'shortcut', data: { shortcut_name: 'Asset Movement', col: 3 } },
-          { id: 'a_sc3', type: 'shortcut', data: { shortcut_name: 'Asset Depreciation Schedule', col: 3 } },
-          { id: 'a_sc4', type: 'shortcut', data: { shortcut_name: 'Asset Dashboard', col: 3 } },
-          { id: 'a_cd1', type: 'card', data: { card_name: 'Assets', col: 6 } },
-          { id: 'a_cd2', type: 'card', data: { card_name: 'Reports', col: 6 } },
-        ]);
-      }
-    }
-
-    // Align Home & Assets workspace EditorJS content blocks with our Node backend items
-    boot.home_page = 'Home';
-    if (Array.isArray(boot.workspaces?.pages)) {
-      const homeWs = boot.workspaces.pages.find((p) => p.name === 'Home');
-      if (homeWs) {
-        homeWs.content = JSON.stringify([
-          { id: 'h_hdr1', type: 'header', data: { text: '<span class="h4"><b>Transport Operations</b></span>', col: 12 } },
-          { id: 'h_sc1', type: 'shortcut', data: { shortcut_name: 'Vehicle', col: 3 } },
-          { id: 'h_sc2', type: 'shortcut', data: { shortcut_name: 'Driver', col: 3 } },
-          { id: 'h_sc3', type: 'shortcut', data: { shortcut_name: 'Delivery Trip', col: 3 } },
-          { id: 'h_sc4', type: 'shortcut', data: { shortcut_name: 'Shipment', col: 3 } },
-          { id: 'h_sc5', type: 'shortcut', data: { shortcut_name: 'Delivery Note', col: 3 } },
-          { id: 'h_sc6', type: 'shortcut', data: { shortcut_name: 'Customer', col: 3 } },
-          { id: 'h_sc7', type: 'shortcut', data: { shortcut_name: 'Supplier', col: 3 } },
-          { id: 'h_sc8', type: 'shortcut', data: { shortcut_name: 'Asset', col: 3 } },
-          { id: 'h_hdr2', type: 'header', data: { text: '<span class="h4"><b>Masters &amp; Settings</b></span>', col: 12 } },
-          { id: 'h_cd1', type: 'card', data: { card_name: 'Fleet & Dispatch', col: 4 } },
-          { id: 'h_cd2', type: 'card', data: { card_name: 'Parties & Assets', col: 4 } },
-          { id: 'h_cd3', type: 'card', data: { card_name: 'Setup & Settings', col: 4 } },
+          { id: 'h_sc1', type: 'shortcut', data: { shortcut_name: 'New Vehicle', col: 4 } },
+          { id: 'h_sc2', type: 'shortcut', data: { shortcut_name: 'New Driver', col: 4 } },
+          { id: 'h_sc3', type: 'shortcut', data: { shortcut_name: 'New Delivery Trip', col: 4 } },
+          { id: 'h_sc4', type: 'shortcut', data: { shortcut_name: 'New Shipment', col: 4 } },
+          { id: 'h_sc5', type: 'shortcut', data: { shortcut_name: 'New Delivery Note', col: 4 } },
+          { id: 'h_sc6', type: 'shortcut', data: { shortcut_name: 'New Customer', col: 4 } },
+          { id: 'h_ch1', type: 'chart', data: { chart_name: 'Profit and Loss', col: 6 } },
+          { id: 'h_ch2', type: 'chart', data: { chart_name: 'Bank Balance', col: 6 } },
+          { id: 'h_nc1', type: 'number_card', data: { number_card_name: 'Sales Invoiced', col: 3 } },
+          { id: 'h_nc2', type: 'number_card', data: { number_card_name: 'Payments Received', col: 3 } },
+          { id: 'h_nc3', type: 'number_card', data: { number_card_name: 'Purchases Billed', col: 3 } },
+          { id: 'h_nc4', type: 'number_card', data: { number_card_name: 'Payments Made', col: 3 } },
+          { id: 'h_nc5', type: 'number_card', data: { number_card_name: 'Orders to Deliver', col: 3 } },
+          { id: 'h_nc6', type: 'number_card', data: { number_card_name: 'Orders to Bill', col: 3 } },
+          { id: 'h_nc7', type: 'number_card', data: { number_card_name: 'Purchases to Receive', col: 3 } },
+          { id: 'h_nc8', type: 'number_card', data: { number_card_name: 'Purchases to Bill', col: 3 } },
+          { id: 'h_nc9', type: 'number_card', data: { number_card_name: 'Active Customers', col: 3 } },
+          { id: 'h_nc10', type: 'number_card', data: { number_card_name: 'Active Suppliers', col: 3 } },
+          { id: 'h_nc11', type: 'number_card', data: { number_card_name: 'Total Active Items', col: 3 } },
+          { id: 'h_nc12', type: 'number_card', data: { number_card_name: 'Total Stock Value', col: 3 } },
+          { id: 'h_ql1', type: 'quick_list', data: { quick_list_name: 'Overdue Sales Invoices', col: 6 } },
+          { id: 'h_ql2', type: 'quick_list', data: { quick_list_name: 'Open ToDos', col: 6 } },
+          { id: 'h_nc13', type: 'number_card', data: { number_card_name: 'Users', col: 4 } },
+          { id: 'h_nc14', type: 'number_card', data: { number_card_name: 'Error Logs', col: 4 } },
+          { id: 'h_nc15', type: 'number_card', data: { number_card_name: 'Failed Scheduled Jobs', col: 4 } },
         ]);
       }
       const assetsWs = boot.workspaces.pages.find((p) => p.name === 'Assets');
@@ -320,23 +298,79 @@ const methods = {
     ({ message: await saveChartConfig('Administrator', a.chart_name, parse(a.config, {}), a.reset) }),
   'frappe.desk.doctype.number_card.number_card.get_result': async (a) => {
     const doc = parse(a.doc, {});
-    if (doc?.document_type === 'Asset') {
+    const nm = String(doc?.name || doc?.label || '');
+    if (doc?.document_type === 'Asset' || /asset/i.test(nm)) {
       const stats = await getAssetStats();
-      if (doc.name === 'Total Assets') return { message: stats.totalAssets };
-      if (doc.name === 'New Assets (This Year)') return { message: stats.newThisYear };
-      if (doc.name === 'Asset Value' || doc.function === 'Sum') return { message: stats.totalValue };
+      if (nm === 'Total Assets') return { message: stats.totalAssets };
+      if (nm === 'New Assets (This Year)') return { message: stats.newThisYear };
+      if (nm === 'Asset Value' || doc.function === 'Sum') return { message: stats.totalValue };
       return { message: stats.totalAssets };
     }
-    return { message: 0 };
+    const acc = await getAccountsStats();
+    const map = {
+      'Total Outgoing Bills': acc.outgoingBills,
+      'Sales Invoiced': acc.outgoingBills,
+      'Total Incoming Bills': acc.incomingBills,
+      'Purchases Billed': acc.incomingBills,
+      'Total Incoming Payment': acc.incomingPay,
+      'Payments Received': acc.incomingPay,
+      'Total Outgoing Payment': acc.outgoingPay,
+      'Payments Made': acc.outgoingPay,
+      'Orders to Deliver': acc.ordersToDeliver,
+      'Orders to Bill': acc.ordersToBill,
+      'Purchases to Receive': acc.purchasesToReceive,
+      'Purchases to Bill': acc.purchasesToBill,
+      'Active Customers': acc.customers,
+      'Active Suppliers': acc.suppliers,
+      'Total Active Items': acc.items,
+      'Total Stock Value': acc.stockValue,
+      Users: acc.users,
+      'Error Logs': acc.errorLogs,
+      'Failed Scheduled Jobs': acc.failedJobs,
+    };
+    return { message: Object.hasOwn(map, nm) ? map[nm] : 0 };
   },
   'frappe.desk.doctype.number_card.number_card.get_percentage_difference': () => ({ message: 0 }),
   'frappe.desk.doctype.number_card.number_card.get_cards_for_user': () =>
     ({ message: Object.keys(accountsDashboard.numberCards).map((k) => [k]) }),
-  'frappe.desk.doctype.dashboard_chart.dashboard_chart.get': (a) =>
-    ({ message: emptyChartData(a.chart_name) }),
+  'frappe.desk.doctype.dashboard_chart.dashboard_chart.get': async (a) => {
+    const cn = String(a.chart_name || '');
+    const acc = await getAccountsStats();
+    if (/outgoing bills/i.test(cn)) {
+      return { message: { labels: acc.outgoingSeries.labels, datasets: [{ name: 'Outgoing Bills', values: acc.outgoingSeries.values }], type: 'bar' } };
+    }
+    if (/incoming bills/i.test(cn)) {
+      return { message: { labels: acc.incomingSeries.labels, datasets: [{ name: 'Incoming Bills', values: acc.incomingSeries.values }], type: 'bar' } };
+    }
+    if (/bank balance/i.test(cn)) {
+      const bal = acc.bankBalance;
+      return {
+        message: {
+          labels: ['Oct 2026', 'Nov 2026', 'Dec 2026'],
+          datasets: [{ name: 'HDFC Current Balance', values: [Math.round(bal * 0.92), Math.round(bal * 0.96), Math.round(bal)] }],
+          type: 'line',
+        },
+      };
+    }
+    return { message: emptyChartData(a.chart_name) };
+  },
   'frappe.desk.doctype.dashboard_chart_source.dashboard_chart_source.get_config': (a) => ({
     message: `frappe.provide("frappe.dashboards.chart_sources"); frappe.dashboards.chart_sources[${JSON.stringify(a.name || '')}] = { method: "frappe.desk.doctype.dashboard_chart.dashboard_chart.get", filters: [] };`,
   }),
+  'frappe.desk.query_report.get_script': (a) => {
+    const reportName = String(a.report_name || '');
+    return {
+      message: {
+        script: `frappe.provide("frappe.query_reports"); frappe.query_reports[${JSON.stringify(reportName)}] = { filters: [] };`,
+        html_format: null,
+        execution_time: 0,
+        filters: [],
+        custom_report_name: null,
+      },
+    };
+  },
+  'frappe.desk.query_report.get_data_for_custom_field': () => ({ message: [] }),
+  'frappe.desk.query_report.save_report': (a) => ({ message: a.name || a.report_name || 'Saved' }),
   'frappe.desk.query_report.run': async (a) => {
     const reportName = String(a.report_name || '');
     if (reportName === 'Fixed Asset Register') {
@@ -380,17 +414,20 @@ const methods = {
       };
     }
     const isAgeing = /receivable|payable/i.test(reportName);
+    const acc = await getAccountsStats();
     const chartData = isAgeing
       ? {
           labels: ['0-30 Days', '31-60 Days', '61-90 Days', '91-120 Days', '121+ Days'],
-          datasets: [{ name: reportName, values: [0, 0, 0, 0, 0] }],
+          datasets: [{
+            name: reportName,
+            values: [/receivable/i.test(reportName) ? acc.arOutstanding : acc.apOutstanding, 0, 0, 0, 0],
+          }],
           type: 'donut',
         }
       : {
-          labels: MONTHS.slice(0, 6),
+          labels: ['Outgoing Bills', 'Incoming Bills', 'Payments Received', 'Payments Made'],
           datasets: [
-            { name: 'Income', values: [0, 0, 0, 0, 0, 0] },
-            { name: 'Expense', values: [0, 0, 0, 0, 0, 0] },
+            { name: 'Amount (INR)', values: [acc.outgoingBills, acc.incomingBills, acc.incomingPay, acc.outgoingPay] },
           ],
           type: 'bar',
         };
