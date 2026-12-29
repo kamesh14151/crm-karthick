@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 // Stores records in Postgres and applies the rules ERPNext's form definitions declare.
 import { readFileSync } from 'node:fs';
 import { db } from './db.js';
@@ -40,6 +41,9 @@ export const meta = {
   ...dashboardMetas,
   ...transportHpPack,
   ...remainingPack,
+  // Real ERPNext definitions, with their line-item tables.
+  ...Object.fromEntries(['Sales Invoice', 'Purchase Invoice', 'Payment Entry', 'Journal Entry', 'Delivery Trip', 'Item', 'Cost Center']
+    .map((n) => [n, read(`erp/${n}.json`)])),
 };
 
 const SEED_MODES_OF_PAYMENT = [
@@ -213,7 +217,8 @@ export function known(doctype) {
   return def(doctype);
 }
 
-const now = () =>
+export const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+export const now = () =>
   new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }) + `.${String(Date.now() % 1000).padStart(3, '0')}000`;
 
 function defaultUserDoc() {
@@ -262,7 +267,7 @@ function defaultUserDoc() {
   };
 }
 
-function clean(field, value) {
+export function clean(field, value) {
   const label = field.label || field.fieldname;
   if (value === undefined || value === null || value === '') {
     if (field.reqd) throw new Problem(`${label} is required`);
@@ -290,7 +295,36 @@ function clean(field, value) {
   return String(value);
 }
 
-const SKIP = ['Section Break', 'Column Break', 'Tab Break', 'HTML', 'Button', 'Image'];
+export const SKIP = ['Section Break', 'Column Break', 'Tab Break', 'HTML', 'Button', 'Image', 'Heading', 'Fold'];
+
+const isTable = (f) => f.fieldtype === 'Table' || f.fieldtype === 'Table MultiSelect';
+
+/** Cleans line-item rows against the child form's own definition. */
+export function cleanRows(parent, field, rows) {
+  const child = meta[parent].docs.find((d) => d.name === field.options);
+  const list = rows ?? [];
+  if (!Array.isArray(list)) throw new Problem(`${field.label} must be a list`);
+  if (field.reqd && !list.length) throw new Problem(`${field.label} is required`);
+  if (!list.length) return [];
+  if (!child) throw new Problem(`${field.label} is not ported to Node yet`);
+  return list.map((row, i) => {
+    const out = { doctype: field.options, idx: i + 1, parentfield: field.fieldname, parenttype: parent, docstatus: 0 };
+    for (const c of child.fields) {
+      if (!SKIP.includes(c.fieldtype) && !isTable(c)) out[c.fieldname] = clean(c, row[c.fieldname]);
+    }
+    out.name = row.name && !String(row.name).startsWith('new-') ? row.name : randomUUID().replace(/-/g, '').slice(0, 10);
+    return out;
+  });
+}
+
+export function cleanDoc(dt, input) {
+  const data = {};
+  for (const f of dt.fields) {
+    if (SKIP.includes(f.fieldtype)) continue;
+    data[f.fieldname] = isTable(f) ? cleanRows(dt.name, f, input[f.fieldname]) : clean(f, input[f.fieldname]);
+  }
+  return data;
+}
 
 function singleDefaults(dt) {
   const stamp = now();
@@ -642,7 +676,7 @@ const ALL_DYNAMIC_LINKS = [
   'Mode of Payment', 'Fiscal Year', 'Asset Category', 'Location', 'Territory',
   'Customer Group', 'Supplier Group', 'Price List', 'Cost Center', 'Item Group', 'Brand',
   'Item', 'Warehouse', 'Bank Account', 'Contact', 'Employee', 'Language',
-  'Module Def', 'DocType', 'Account', 'GL Entry',
+  'Module Def', 'DocType', 'Account', 'GL Entry', 'Price List',
 ];
 
 export async function getAccountsStats() {
@@ -751,7 +785,7 @@ export async function getDynamicLinks(doctype) {
   if (doctype === 'Module Def') {
     return [...new Set(Object.values(meta).map((m) => m.docs?.[0]?.module).filter(Boolean))].sort();
   }
-  if (ALL_DYNAMIC_LINKS.includes(doctype)) {
+  if (ALL_DYNAMIC_LINKS.includes(doctype) || ['Sales Invoice', 'Purchase Invoice', 'Payment Entry', 'Journal Entry', 'Delivery Trip'].includes(doctype)) {
     const { rows } = await db.query('SELECT name FROM docs WHERE doctype=$1 ORDER BY name ASC', [doctype]);
     if (doctype === 'User' && !rows.some((r) => r.name === 'Administrator')) return ['Administrator', ...rows.map((r) => r.name)];
     if (doctype === 'Print Format' && rows.length === 0) return ['Standard'];
@@ -865,11 +899,17 @@ export async function getSingleValue(doctype, field) {
 
 export async function save(input) {
   const dt = known(input.doctype);
+  if (dt.name === 'GL Entry') throw new Problem('Ledger entries are created by submitting documents');
+  // Money documents have their own rules (see vouchers.js).
+  if (['Sales Invoice', 'Purchase Invoice', 'Payment Entry', 'Journal Entry', 'Delivery Trip'].includes(dt.name)) {
+    const { saveVoucher } = await import('./vouchers.js');
+    return saveVoucher(input);
+  }
   if (dt.name === 'User' && input.name === 'Administrator' && !input.__islocal) {
     const patch = {};
     for (const f of dt.fields) {
       if (!SKIP.includes(f.fieldtype) && Object.hasOwn(input, f.fieldname)) {
-        patch[f.fieldname] = clean(f, input[f.fieldname]);
+        patch[f.fieldname] = isTable(f) ? cleanRows(dt.name, f, input[f.fieldname]) : clean(f, input[f.fieldname]);
       }
     }
     return updateUserFields(patch);
@@ -879,8 +919,7 @@ export async function save(input) {
   const old = dt.issingle
     ? (await db.query('SELECT data FROM docs WHERE doctype=$1 AND name=$2', [dt.name, dt.name])).rows[0]?.data ?? null
     : (isNew ? null : await get(dt.name, input.name));
-  const data = {};
-  for (const f of dt.fields) if (!SKIP.includes(f.fieldtype)) data[f.fieldname] = clean(f, input[f.fieldname]);
+  const data = cleanDoc(dt, input);
 
   let name = dt.issingle ? dt.name : old?.name;
   if (isNew && dt.name === 'Vehicle') name = data.license_plate.trim();
@@ -934,20 +973,6 @@ export async function save(input) {
     }
   }
   if (isNew && dt.name === 'Report') name = String(data.report_name || '').trim();
-  // Auto-calculate totals for Sales Invoice & Purchase Invoice
-  if (dt.name === 'Sales Invoice' || dt.name === 'Purchase Invoice') {
-    const net = Number(data.base_net_total || 0);
-    const rate = data.tax_rate !== null && data.tax_rate !== undefined ? Number(data.tax_rate) : 18;
-    const tax = Number(((net * rate) / 100).toFixed(2));
-    const grand = Number((net + tax).toFixed(2));
-    const paid = Number(data.paid_amount || 0);
-    data.total_taxes_and_charges = tax;
-    data.grand_total = grand;
-    data.outstanding_amount = Math.max(0, Number((grand - paid).toFixed(2)));
-    if (data.status !== 'Draft' && data.status !== 'Cancelled') {
-      data.status = paid >= grand && grand > 0 ? 'Paid' : (paid > 0 ? 'Partly Paid' : 'Unpaid');
-    }
-  }
   // Generic fallback naming for any ported Setup / HP DocType (supports .YYYY.- and .#####)
   if (isNew && !name) {
     if (typeof dt.autoname === 'string' && dt.autoname.startsWith('field:')) {
@@ -1027,6 +1052,10 @@ export async function toggleLike(doctype, name, add, user = 'Administrator') {
 
 export const remove = async (doctype, names) => {
   known(doctype);
+  if (doctype === 'GL Entry') throw new Problem('Ledger entries cannot be deleted');
+  const done = await db.query(
+    "SELECT name FROM docs WHERE doctype=$1 AND name = ANY($2) AND data->>'docstatus' IN ('1','2')", [doctype, names]);
+  if (done.rowCount) throw new Problem(`Submitted or cancelled documents cannot be deleted: ${done.rows[0].name}`);
   if (doctype === 'User' && names.includes('Administrator')) {
     throw new Problem('Administrator cannot be deleted');
   }

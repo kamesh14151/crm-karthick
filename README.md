@@ -5,12 +5,17 @@ database. No Python is needed to run it.
 
 ## What works
 
-Sign-in, and **Vehicle** and **Driver**: list, search, filter, create, edit, delete.
+Forms taken from ERPNext: **Sales Invoice, Purchase Invoice, Payment Entry, Journal Entry, Delivery Trip, Item** and
+**Cost Center**, with line items. Submit and Cancel post and reverse ledger entries (INR only).
 
-**Everything else in the menus is not ported yet**, including billing, payments, accounts,
-comments, attachments, printing and the email-link sign-in. Each further record type needs its
-own form definition and, for invoices and payments, ERPNext's accounting rules rewritten in Node.
-There is one user, `Administrator`.
+Many other menu entries open and save basic records, some with simplified forms.
+
+**Not ported:** returns and credit notes, discounts, tax-inclusive rates, TDS, POS, stock updates,
+foreign currency, e-invoicing, and financial statements. The General Ledger lists real entries
+(filters are ignored); other financial reports are summaries only. The app refuses unsupported
+invoice options instead of booking them wrongly.
+
+Ledger lines for a sample invoice, payment and journal entry were compared with ERPNext 16 and matched.
 
 ## Run locally (Node 22+)
 

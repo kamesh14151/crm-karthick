@@ -36,6 +36,8 @@ import {
   column,
   Problem,
 } from './docs.js';
+import { ensureMasters } from './masters.js';
+import { formMethods, saveVoucher, VOUCHERS } from './forms.js';
 
 const page = (f) => readFileSync(new URL(`../fixtures/${f}`, import.meta.url), 'utf8');
 const desk = page('desk.html');
@@ -385,7 +387,7 @@ const methods = {
   },
   'frappe.desk.form.save.savedocs': async (a) => {
     const input = parse(a.doc);
-    const doc = await save(input);
+    const doc = VOUCHERS.includes(input.doctype) ? await saveVoucher(input, a.action) : await save(input);
     return { docs: [{ ...doc, localname: input.name }], docinfo: { ...docinfo, doctype: doc.doctype, name: doc.name } };
   },
   'frappe.client.delete': async (a) => (await remove(a.doctype, [a.name]), {}),
@@ -399,7 +401,8 @@ const methods = {
     const name = typeof parsedFilter === 'object' && parsedFilter !== null
       ? (parsedFilter.name || parsedFilter[1] || a.doctype)
       : (parsedFilter || a.doctype);
-    const doc = await get(a.doctype, name);
+    const doc = await get(a.doctype, name).catch((e) => { if (e.status === 404) return null; throw e; });
+    if (!doc) return { message: {} };
     const fields = parse(a.fieldname, null);
     if (Array.isArray(fields)) {
       return { message: Object.fromEntries(fields.map((f) => [f, doc[f] ?? null])) };
@@ -481,7 +484,21 @@ const methods = {
     if (a.doctype === 'Dashboard Chart') {
       return { message: Object.values(accountsDashboard.dashboardCharts) };
     }
-    return { message: [] };
+    if (!Object.hasOwn(meta, a.doctype)) return { message: [] };
+    // Filters arrive as [[doctype, field, op, value]] or as { field: value } / { field: [op, value] }.
+    let filters = parse(a.filters, []);
+    if (!Array.isArray(filters)) {
+      filters = Object.entries(filters).map(([k, v]) => (Array.isArray(v) ? [k, v[0], v[1]] : [k, '=', v]));
+    }
+    await getDynamicLinks(a.doctype);
+    const rows = await list(a.doctype, { filters, orderBy: a.order_by });
+    const fields = parse(a.fields, ['name']).map(column);
+    const start = Number(a.limit_start ?? a.start ?? 0);
+    const limit = Number(a.limit_page_length ?? a.limit ?? 20) || rows.length;
+    return {
+      message: rows.slice(start, start + limit)
+        .map((d) => (fields.includes('*') ? d : Object.fromEntries(fields.map((f) => [f, d[f] ?? null])))),
+    };
   },
   'frappe.desk.listview.get_list_settings': () => ({}),
 
@@ -669,40 +686,14 @@ const methods = {
       };
     }
     if (reportName === 'General Ledger') {
-      const [gl, si, pi, pe] = await Promise.all([
-        list('GL Entry'),
-        list('Sales Invoice'),
-        list('Purchase Invoice'),
-        list('Payment Entry'),
-      ]);
-      const rows = [];
-      for (const e of gl) {
-        rows.push({
-          posting_date: e.posting_date || '',
-          account: e.account || '-',
-          party: e.party || '',
-          voucher_type: e.voucher_type || 'GL Entry',
-          voucher_no: e.voucher_no || e.name,
-          debit: Number(e.debit || 0),
-          credit: Number(e.credit || 0),
-          remarks: e.remarks || '',
-        });
-      }
-      if (!rows.length) {
-        for (const s of si) {
-          rows.push({ posting_date: s.posting_date || '', account: 'Freight Revenue - DT', party: s.customer || '', voucher_type: 'Sales Invoice', voucher_no: s.name, debit: 0, credit: Number(s.grand_total || 0), remarks: s.status || '' });
-          rows.push({ posting_date: s.posting_date || '', account: 'Debtors - DT', party: s.customer || '', voucher_type: 'Sales Invoice', voucher_no: s.name, debit: Number(s.grand_total || 0), credit: 0, remarks: s.status || '' });
-        }
-        for (const p of pi) {
-          rows.push({ posting_date: p.posting_date || '', account: 'Fuel & Maintenance Expense - DT', party: p.supplier || '', voucher_type: 'Purchase Invoice', voucher_no: p.name, debit: Number(p.grand_total || 0), credit: 0, remarks: p.expense_category || p.status || '' });
-          rows.push({ posting_date: p.posting_date || '', account: 'Creditors - DT', party: p.supplier || '', voucher_type: 'Purchase Invoice', voucher_no: p.name, debit: 0, credit: Number(p.grand_total || 0), remarks: p.status || '' });
-        }
-        for (const pay of pe) {
-          const amt = Number(pay.base_received_amount || pay.base_paid_amount || 0);
-          const isRecv = pay.payment_type === 'Receive';
-          rows.push({ posting_date: pay.posting_date || '', account: 'HDFC Bank - DT', party: pay.party || '', voucher_type: 'Payment Entry', voucher_no: pay.name, debit: isRecv ? amt : 0, credit: isRecv ? 0 : amt, remarks: pay.mode_of_payment || '' });
-        }
-      }
+      // Only posted, uncancelled ledger entries: nothing is made up from invoices.
+      const rows = (await list('GL Entry'))
+        .filter((e) => !Number(e.is_cancelled))
+        .map((e) => ({
+          posting_date: e.posting_date || '', account: e.account || '-', party: e.party || '',
+          voucher_type: e.voucher_type, voucher_no: e.voucher_no,
+          debit: Number(e.debit || 0), credit: Number(e.credit || 0), remarks: e.remarks || '',
+        }));
       rows.sort((x, y) => String(y.posting_date).localeCompare(String(x.posting_date)));
       const totDebit = rows.reduce((s, r) => s + r.debit, 0);
       const totCredit = rows.reduce((s, r) => s + r.credit, 0);
@@ -1455,6 +1446,9 @@ app.get('/files/:fileKey', async (req, res) => {
   res.send(Buffer.from(f.content_base64 || '', 'base64'));
 });
 
+methods['frappe.client.get_list'] = methods['frappe.desk.reportview.get_list'];
+Object.assign(methods, formMethods);
+
 // app.all, because the list screen uses the HTTP QUERY method.
 app.all('/api/method/:method', async (req, res) => {
   if (!loggedIn(req)) return res.status(403).json({ exc_type: 'PermissionError', session_expired: 1 });
@@ -1465,6 +1459,7 @@ app.all('/api/method/:method', async (req, res) => {
   }
   if (!Object.hasOwn(methods, name)) throw new Problem(`Not ported to Node yet: ${name}`, 404);
   await init();
+  await ensureMasters();
   res.json(await methods[name]({ ...req.query, ...req.body }));
 });
 
